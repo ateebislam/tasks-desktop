@@ -1,3 +1,21 @@
+A calmer home for your documents: one simple list, real file names, comments and tags.
+- Library: a sidebar with All documents, Inbox (with a count of new files), Views (In review, Not linked to a task, Added this week, Outdated) and your tags. A "Recently opened by you" row sits at the top; it is kept per PC. All documents opens as a simple list, and View switches to a grid.
+- Real names: every document shows its original file name. The 0.20.2 title clean-up is gone.
+- Status at a glance: point at a document's dot to see its status, click it to change it (or press 1 to 4). Draft is grey, In review amber, Approved green, Outdated a hollow grey ring with a faded name.
+- Versions: the version badge sits right after the name. Click it to see older versions or upload a newer one.
+- Adding a newer version, four ways: drop a file on an open document (Add as the next version, or keep it separate), the ⋯ menu or Ctrl+U, drop a file on a row in the list, or the upload button that shows when you point at a row.
+- Opened document: a quiet bar with the name, status and version, then Compare, Comments and Tasks. The sidebar stays.
+- Comments: write a comment beside the page. Any comment can become a task, and the task is linked to the document both ways.
+- Compare: two versions side by side, each with its own version picker.
+- Tags: add tags from a row (the # button). They're shared with the team and listed in the sidebar. Folders aren't part of this release.
+- Pinned documents and the recently opened list are kept on each PC.
+- "Open in its Windows app" is gone from Documents; Save a copy is in the ⋯ menu.
+- Sync: when two people change the same document at the same time (for example both add a comment or a tag), both changes are kept instead of one winning. This also covers documents that aren't linked to a task.
+- Merging documents into versions keeps the comments and tags of every file. After a newer version is added, the open page shows it right away.
+- Tip: once every PC is on 0.22.0, set the minimum version to 0.22.0 in Supabase, because an older Taskit can still drop a comment when two people edit the same document at once.
+- Supabase: no SQL changes. Tags and comments travel with the document record that already syncs.
+- Not yet tested on real Windows: dragging files from File Explorer onto a row or onto an open document. Please check them after updating.
+
 Everyone stays on the same version: an outdated Taskit locks until it's updated.
 - Update lock: the team's minimum version is kept in Supabase. A Taskit older than it locks the whole window and offers one button, Update now, which downloads the update, shows progress and restarts. Raising the minimum locks open apps within a second or two. A PC that starts offline still locks, using the last minimum it saw.
 - Supabase refuses old apps too: every request now carries the app's version, and Supabase refuses task, profile and automation changes from apps older than the minimum. Apps before 0.21.0 send no version, so once a minimum is set they show "Not syncing" until they update.

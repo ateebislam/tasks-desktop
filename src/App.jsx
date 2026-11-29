@@ -2533,7 +2533,7 @@ function useDocPreview(file) {
       } catch (e) { if (!dead) setSt({ error: true }); }
     })();
     return () => { dead = true; if (url) URL.revokeObjectURL(url); };
-  }, [file && file.id]);
+  }, [file && file.id, file && file.file]); // the id stays the same when a newer version is added (0.22.0)
   return st;
 }
 function DocPreview({ file, className, find, findIdx = 0, onFindCount }) {
@@ -2558,8 +2558,8 @@ function DocPreview({ file, className, find, findIdx = 0, onFindCount }) {
     <div className={cn('overflow-hidden rounded-md border bg-muted/30 ui-inset', className)}>
       {!file ? msg('Select a document to preview it.')
         : !st || st.loading ? msg('Loading preview…')
-        : st.error ? msg('Couldn’t show a preview of this file. Use “Open in its app” instead.')
-        : st.none ? msg('There’s no preview for this file type. Use “Open in its app” to view it.')
+        : st.error ? msg('Couldn’t show a preview of this file. Save a copy to open it in its own app.')
+        : st.none ? msg('There’s no preview for this file type. Save a copy to open it in its own app.')
         : st.pdf ? <iframe key={pdfPage || 0} title={file.name} src={pdfPage ? `${st.pdf}#page=${pdfPage}` : st.pdf} className="h-full w-full bg-white" />
         : st.img ? <img src={st.img} alt={file.name} className="h-full w-full object-contain" />
         : st.html ? <iframe ref={frame} title={file.name} sandbox="allow-same-origin" srcDoc={st.html} onLoad={() => setFrameReady(n => n + 1)} className="h-full w-full bg-white" />
@@ -2643,10 +2643,10 @@ const versionCount = d => (d.versions || []).length + 1;
 
 // Every document has a status. Documents saved before 0.15 read as Draft.
 const DOC_STATUSES = [
-  { id: 'draft', label: 'Draft', dot: 'bg-slate-400', key: '1' },
+  { id: 'draft', label: 'Draft', dot: 'bg-zinc-400', key: '1' },
   { id: 'review', label: 'In review', dot: 'bg-amber-500', key: '2' },
   { id: 'approved', label: 'Approved', dot: 'bg-emerald-500', key: '3' },
-  { id: 'outdated', label: 'Outdated', dot: 'bg-zinc-500', key: '4' },
+  { id: 'outdated', label: 'Outdated', dot: 'bg-transparent ring-[1.5px] ring-inset ring-zinc-500', key: '4' },
 ];
 const DSt = Object.fromEntries(DOC_STATUSES.map(s => [s.id, s]));
 const docStatus = d => (d && DSt[d.status] ? d.status : 'draft');
@@ -2756,474 +2756,496 @@ function MergeDocsDialog({ doc, docs, onClose, onMerge }) {
   );
 }
 
-const DOC_FILTERS = [{ value: 'all', label: 'All' }, { value: 'pdf', label: 'PDF' }, { value: 'word', label: 'Word' }, { value: 'html', label: 'HTML' }, { value: 'other', label: 'Other' }];
 
-// Clean titles (0.20.2): "68-kaufes-sow-item-verification-EN.pdf" shows as "SOW · Item Verification".
-// Only the label changes; the file name is untouched, shows in the tooltip and in the details panel, and is what search and sync use.
-const DOC_ACRONYMS = new Set(['sow', 'srs', 'api', 'faq', 'ui', 'ux', 'sla', 'nda', 'kpi', 'qa', 'vat', 'gdpr', 'b2b', 'b2c', 'crm', 'erp', 'sdk', 'mvp', 'prd', 'rfp', 'hr', 'pdf', 'html', 'csv', 'iban', 'ios']);
-const DOC_SMALL = new Set(['and', 'or', 'of', 'for', 'the', 'a', 'an', 'to', 'in', 'on', 'at', 'by', 'with', 'vs', 'via', 'per']);
-const docWords = name => {
-  const s = (name || '').replace(/\.[^.]+$/, '').replace(/^\s*\d+[\s._-]+(?=\D)/, '');
-  // Spaces or underscores separate words when the name has them; then hyphens stay part of a word ("Post-Purchase").
-  const sep = /[\s_]/.test(s) ? /[\s_]+/ : /[\s_-]+/;
-  return s.split(sep).filter(w => w && !/^[-–·.]+$/.test(w));
-};
-// The word most file names start with (often the client or project name), stripped when it is on at least 40% of them.
-const docCommonPrefix = docs => {
-  const n = {};
-  docs.forEach(d => { const w = norm(docWords(d.name)[0]); if (w && !DOC_ACRONYMS.has(w) && /[a-z]/.test(w)) n[w] = (n[w] || 0) + 1; });
-  const [w, c] = Object.entries(n).sort((a, b) => b[1] - a[1])[0] || [];
-  return w && c >= 3 && c >= docs.length * 0.4 ? w : '';
-};
-const docTitle = (name, prefix) => {
-  let w = docWords(name);
-  if (prefix && w.length > 1 && norm(w[0]) === prefix) w = w.slice(1);
-  const tail = x => /^(en|de|fr|it|es|nl|pt|ur|ar)$/i.test(x) || /^v\d+([.,]\d+)*$/i.test(x) || /^(final|copy|\(\d+\))$/i.test(x) || /^\d{1,2}$/.test(x);
-  while (w.length > 1 && tail(w[w.length - 1])) w.pop();
-  if (!w.length) return (name || '').replace(/\.[^.]+$/, '');
-  const fix = (x, i) => {
-    const l = x.toLowerCase();
-    if (DOC_ACRONYMS.has(l)) return x.toUpperCase();
-    if (/[A-Z]/.test(x.slice(1)) || /[A-Z]/.test(x[0])) return x;
-    if (i > 0 && DOC_SMALL.has(l)) return l;
-    return x.split('-').map(p => p ? p[0].toUpperCase() + p.slice(1) : p).join('-');
-  };
-  const out = w.map(fix);
-  if (out.length > 1 && DOC_ACRONYMS.has(out[0].toLowerCase())) return out[0] + ' · ' + out.slice(1).join(' ');
-  return out.join(' ');
-};
-// The order groups show in, in the library and in the reader's list.
+// Documents (0.22.0): one calm library. A sidebar with Inbox, smart views and tags, a "Recently opened by you"
+// row, and a simple list that shows every file by its real name. Opening a document keeps the sidebar and puts
+// comments or linked tasks beside the page. Tags and comments live on the document record, so they sync with it.
 const DOC_GROUP_ORDER = ['approved', 'review', 'draft', 'outdated'];
 const readPref = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const writePref = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const DOC_VIEWS = [
+  { id: 'review', label: 'In review', test: d => docStatus(d) === 'review' },
+  { id: 'unlinked', label: 'Not linked to a task', test: d => !d.links.length },
+  { id: 'week', label: 'Added this week', test: d => Date.now() - (d.addedAt || 0) < 7 * 864e5 },
+  { id: 'outdated', label: 'Outdated', test: d => docStatus(d) === 'outdated' },
+];
+const docTags = d => (Array.isArray(d.tags) ? d.tags.filter(t => typeof t === 'string' && t) : []);
+const docComments = d => (Array.isArray(d.comments) ? d.comments.filter(c => c && c.id && c.text) : []);
+// Icons in Documents are drawn a step dimmer than text (0.22.0).
+const dimIcon = 'text-muted-foreground/70';
 
-function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, onRemove, onDelete, onOpenTask, onAttach, onAddVersion, onUploadVersion, onMakeCurrent, onSetStatus, onSeen, onMerge, dragOver, focusId }) {
+// The status dot: point at it to see the status, click it to change it.
+function DocStatusDot({ doc, onSetStatus, size = 'md' }) {
+  const st = docStatus(doc);
+  return (
+    <DropdownMenu align="start" quiet
+      trigger={p => <button {...p} type="button" title={DSt[st].label} aria-label={`Status: ${DSt[st].label}. Click to change`}
+        className={cn('flex shrink-0 items-center justify-center rounded-full hover:bg-muted', size === 'sm' ? 'size-5' : 'size-6', p.open && 'bg-muted')}>
+        <span className={cn('size-2 rounded-full', DSt[st].dot)} /></button>}
+      items={DOC_STATUSES.map(s => ({ label: s.label, icon: <span className={cn('mx-0.5 size-2 rounded-full', s.dot)} />, shortcut: s.key + (s.id === st ? ' ✓' : ''), onSelect: () => onSetStatus(doc, s.id) }))} />
+  );
+}
+
+// The version badge sits right after the name. Clicking it lists the versions and offers a newer one.
+function DocVersionBadge({ doc, current, onPick, onUpload, always }) {
+  const n = versionCount(doc);
+  if (n < 2 && !always) return null;
+  const list = [...(doc.versions || []).map((v, i) => ({ v, n: i + 1 })), { v: null, n }].reverse();
+  return (
+    <Popover align="start" className="w-60 p-1"
+      trigger={p => <button {...p} type="button" onClick={e => { e.stopPropagation(); p.onClick(); }} title="Versions"
+        className="inline-flex h-5 shrink-0 items-center rounded px-1.5 font-mono text-[10.5px] text-muted-foreground hover:text-foreground ui-fill">v{current || n}</button>}>
+      {close => (
+        <div role="menu" className="flex flex-col gap-px text-[13px]" onClick={e => e.stopPropagation()}>
+          <div className="px-2 pb-1 pt-1.5 text-[11px] font-medium text-muted-foreground">Versions</div>
+          {list.map(({ v, n: k }) => (
+            <button key={k} type="button" role="menuitem" onClick={() => { close(); onPick && onPick(v); }}
+              className={cn('flex h-8 items-center gap-2.5 rounded-md px-2 text-left hover:bg-accent', (current || n) === k && 'bg-accent')}>
+              <span className="w-6 font-mono text-xs">v{k}</span>
+              <span className="text-xs text-muted-foreground">{fmtDay((v || doc).addedAt)}{v ? '' : ' · current'}</span>
+            </button>
+          ))}
+          <div className="-mx-1 my-1 h-px bg-muted" />
+          <button type="button" role="menuitem" onClick={() => { close(); onUpload(doc); }} className="flex h-8 items-center gap-2.5 rounded-md px-2 text-left hover:bg-accent">
+            <I.upload className={cn('size-3.5', dimIcon)} />Upload newer version…
+          </button>
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+// Add or remove tags on a document. Tags are shared with the team.
+function DocTagPicker({ doc, allTags, onSetTags, trigger }) {
+  const [q, setQ] = useState('');
+  const mine = docTags(doc);
+  const nq = q.trim();
+  const shown = allTags.filter(t => !nq || norm(t).includes(norm(nq)));
+  const toggle = t => onSetTags(doc, mine.includes(t) ? mine.filter(x => x !== t) : [...mine, t]);
+  return (
+    <Popover align="end" className="w-56 p-1" trigger={trigger}>
+      <div onClick={e => e.stopPropagation()}>
+        <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Add a tag" aria-label="Add a tag"
+          onKeyDown={e => { if (e.key === 'Enter' && nq) { e.preventDefault(); if (!mine.some(t => norm(t) === norm(nq))) onSetTags(doc, [...mine, nq]); setQ(''); } }}
+          className="mb-1 h-8 w-full rounded-md px-2 text-[13px] focus-visible:outline-none ui-field" />
+        <div className="max-h-56 overflow-y-auto">
+          {shown.map(t => (
+            <button key={t} type="button" onClick={() => toggle(t)} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-accent">
+              <I.check className={cn('size-3.5', mine.includes(t) ? 'text-foreground' : 'opacity-0')} /><span className="truncate" title={t}>{t}</span>
+            </button>
+          ))}
+          {nq && !allTags.some(t => norm(t) === norm(nq)) && <div className="px-2 py-1.5 text-xs text-muted-foreground">Press Enter to add “{nq}”</div>}
+          {!nq && !allTags.length && <div className="px-2 py-1.5 text-xs text-muted-foreground">Type a name and press Enter.</div>}
+        </div>
+      </div>
+    </Popover>
+  );
+}
+
+function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, onRemove, onDelete, onOpenTask, onAttach, onAddVersion, onUploadVersion, onMakeCurrent, onSetStatus, onSeen, onMerge, onSetTags, onComment, onDeleteComment, onCommentTask, onDropVersion, dropRef, meName, dragOver, focusId, onFocused }) {
   const [q, setQ] = useState('');
   const texts = useDocTexts(docs);
-  const [findOpen, setFindOpen] = useState(false), [findQ, setFindQ] = useState(''), [findIdx, setFindIdx] = useState(0), [findN, setFindN] = useState(0), [findPages, setFindPages] = useState(null);
-  const findIn = useRef(null);
-  const [kind, setKind] = useState('all');
-  const [stF, setStF] = useState('all');
-  const [sort, setSort] = useState('new');
-  const [selKey, setSelKey] = useState(null);
-  const [viewVer, setViewVer] = useState(null); // an older version being previewed
-  const [spin, setSpin] = useState(false);
-  // 0.20.2: the page opens as a library table; clicking a document opens it in the reader. These are view settings on this PC only.
-  const [mode, setMode] = useState('table');
+  const [place, setPlace] = useState('all'); // all, inbox, pinned, v:<view>, t:<tag>
+  const [layout, setLayoutRaw] = useState(() => readPref('taskit.docs.layout', 'list'));
+  const setLayout = v => { setLayoutRaw(v); writePref('taskit.docs.layout', v); };
   const [shut, setShutRaw] = useState(() => readPref('taskit.docs.shut', {}));
   const setShut = id => setShutRaw(s => { const n = { ...s, [id]: !s[id] }; writePref('taskit.docs.shut', n); return n; });
-  const [details, setDetailsRaw] = useState(() => readPref('taskit.docs.details', false));
-  const setDetails = v => { setDetailsRaw(v); writePref('taskit.docs.details', v); };
-  const [railed, setRailedRaw] = useState(() => readPref('taskit.docs.rail', false));
-  const setRailed = v => { setRailedRaw(v); writePref('taskit.docs.rail', v); };
-  const wrap = useRef(null), listRef = useRef(null), tableRef = useRef(null);
+  // Pinned and recently opened documents are kept on this PC only.
+  const [pinned, setPinnedRaw] = useState(() => readPref('taskit.docs.pinned', []));
+  const togglePin = d => setPinnedRaw(p => { const n = p.includes(d.id) ? p.filter(x => x !== d.id) : [d.id, ...p]; writePref('taskit.docs.pinned', n); return n; });
+  const [recent, setRecentRaw] = useState(() => readPref('taskit.docs.recent', []));
+  const noteOpened = d => setRecentRaw(r => { const n = [{ id: d.id, at: Date.now() }, ...r.filter(x => x.id !== d.id)].slice(0, 20); writePref('taskit.docs.recent', n); return n; });
+  const [openId, setOpenId] = useState(null);
+  const [panel, setPanelRaw] = useState(() => readPref('taskit.docs.panel', null)); // comments, tasks or none
+  const setPanel = v => { setPanelRaw(v); writePref('taskit.docs.panel', v); };
+  const [viewVer, setViewVer] = useState(null); // an older version being read
+  const [cmp, setCmp] = useState(null); // { a, b }: version numbers side by side
+  const [dropAsk, setDropAsk] = useState(null); // files dropped on an open document
+  const [overRow, setOverRow] = useState(null); // the row a file is being dragged over
+  const [spin, setSpin] = useState(false);
+  const [findOpen, setFindOpen] = useState(false), [findQ, setFindQ] = useState(''), [findIdx, setFindIdx] = useState(0), [findN, setFindN] = useState(0), [findPages, setFindPages] = useState(null);
+  const findIn = useRef(null);
+  const [draft, setDraft] = useState('');
+  const wrap = useRef(null), listRef = useRef(null);
   const [height, setHeight] = useState(600);
-  // The page fits the window: the preview stretches to the bottom edge.
   useLayoutEffect(() => {
     const fit = () => { if (wrap.current) setHeight(Math.max(420, window.innerHeight - wrap.current.getBoundingClientRect().top - 20)); };
     fit(); window.addEventListener('resize', fit); return () => window.removeEventListener('resize', fit);
   }, []);
-  useEffect(() => { if (focusId) { setSelKey(focusId); setMode('reader'); } }, [focusId]);
-  const prefix = useMemo(() => docCommonPrefix(docs), [docs]);
-  const titleOf = d => docTitle(d.name, prefix);
-  const nq = norm(q);
-  const isOther = d => !['pdf', 'word', 'html'].includes(d.kind);
-  const counts = { all: docs.length, pdf: docs.filter(d => d.kind === 'pdf').length, word: docs.filter(d => d.kind === 'word').length, html: docs.filter(d => d.kind === 'html').length, other: docs.filter(isOther).length };
-  // File type tabs only show when there is more than one type.
-  const mixed = ['pdf', 'word', 'html', 'other'].filter(k => counts[k] > 0).length > 1;
-  useEffect(() => { if (!mixed && kind !== 'all') setKind('all'); }, [mixed]);
-  const sorter = { new: (a, b) => b.addedAt - a.addedAt, name: (a, b) => titleOf(a).localeCompare(titleOf(b)), size: (a, b) => b.size - a.size }[sort];
-  // Search also looks inside documents (2+ letters). hits: how many times the text appears in the file.
-  const tq = q.trim().length > 1 ? q.trim() : '';
-  const inText = d => !!tq && countHits(texts[d.file], tq) > 0;
-  const indexing = docs.some(d => TEXT_KINDS.includes(d.kind) && texts[d.file] == null);
-  const nameFields = d => [d.name, titleOf(d), ...d.links.map(l => l.task.title), ...d.links.map(l => l.task.bucket)];
-  const filt = d => (kind === 'all' || (kind === 'other' ? isOther(d) : d.kind === kind)) && (stF === 'all' || docStatus(d) === stF);
-  const match = d => filt(d) && (!nq || inText(d) || nameFields(d).some(v => norm(v).includes(nq)));
-  const inbox = docs.filter(d => d.inbox && match(d)).sort((a, b) => b.addedAt - a.addedAt);
-  // Not searching: the documents are grouped by status (Approved, In review, Draft, Outdated). Each group folds away.
-  const groups = DOC_GROUP_ORDER.map(id => ({ id, label: DSt[id].label, dot: DSt[id].dot, docs: docs.filter(d => !d.inbox && match(d) && docStatus(d) === id).sort(sorter) })).filter(g => g.docs.length);
-  // While searching, results come in two groups: names (and linked tasks) and text inside documents.
-  const nameHit = d => !!tq && nameFields(d).some(v => norm(v).includes(nq));
-  const byName = tq ? docs.filter(d => filt(d) && nameHit(d)).sort(sorter) : [];
-  const byText = tq ? docs.filter(d => filt(d) && inText(d)).sort((a, b) => countHits(texts[b.file], tq) - countHits(texts[a.file], tq) || sorter(a, b)) : [];
-  const textTotal = byText.reduce((n, d) => n + countHits(texts[d.file], tq), 0);
-  const [moreOf, setMoreOf] = useState({});
-  const flat = tq ? [...byName, ...byText.filter(d => !byName.includes(d))] : [...(shut.inbox ? [] : inbox), ...groups.flatMap(g => shut[g.id] ? [] : g.docs)];
-  const sel = docs.find(d => d.id === selKey && flat.includes(d)) || flat[0] || null;
-  const pendingIdx = useRef(null);
-  useEffect(() => { setViewVer(null); setFindIdx(pendingIdx.current ?? 0); pendingIdx.current = null; }, [sel && sel.id]);
-  const jumpTo = (d, i) => { if (sel && sel.id === d.id) { setFindOpen(true); setFindQ(tq); setFindIdx(i); } else { pendingIdx.current = i; pick(d); } };
-  useEffect(() => { setFindQ(tq); setFindOpen(!!tq); setFindIdx(0); }, [tq]);
+  const byId = useMemo(() => Object.fromEntries(docs.map(d => [d.id, d])), [docs]);
+  const sel = openId ? byId[openId] || null : null;
+  // Opened from a search that matched inside the file: the find bar opens on that text.
+  const open = d => { if (d.inbox) onSeen(d); noteOpened(d); setOpenId(d.id); setViewVer(null); setCmp(null); setDropAsk(null); const t = q.trim(); if (t.length > 1 && countHits(texts[d.file], t) > 0) { setFindQ(t); setFindOpen(true); } };
+  const back = () => { setOpenId(null); setCmp(null); setViewVer(null); setFindOpen(false); };
+  useEffect(() => { if (focusId && byId[focusId]) { open(byId[focusId]); onFocused && onFocused(); } }, [focusId]);
+  useEffect(() => { if (openId && !byId[openId]) back(); }, [openId, byId]);
+
+  const allTags = useMemo(() => { const s = new Map(); docs.forEach(d => docTags(d).forEach(t => { const k = norm(t); if (!s.has(k)) s.set(k, { t, n: 0 }); s.get(k).n++; })); return [...s.values()].sort((a, b) => a.t.localeCompare(b.t)); }, [docs]);
+  const inbox = docs.filter(d => d.inbox).sort((a, b) => b.addedAt - a.addedAt);
+  const library = docs.filter(d => !d.inbox);
+  const inPlace = d => place === 'all' ? !d.inbox : place === 'inbox' ? !!d.inbox : place === 'pinned' ? pinned.includes(d.id)
+    : place.startsWith('v:') ? !d.inbox && DOC_VIEWS.find(v => 'v:' + v.id === place).test(d) : place.startsWith('t:') ? docTags(d).some(t => norm(t) === place.slice(2)) : true;
+  const nq = norm(q), tq = q.trim().length > 1 ? q.trim() : '';
+  const hitsIn = d => (tq ? countHits(texts[d.file], tq) : 0);
+  const matchQ = d => !nq || [d.name, ...docTags(d), ...d.links.map(l => l.task.title)].some(v => norm(v).includes(nq)) || hitsIn(d) > 0;
+  const rank = d => DOC_GROUP_ORDER.indexOf(docStatus(d));
+  const shown = docs.filter(d => (nq ? true : inPlace(d)) && matchQ(d)).sort((a, b) => (place === 'inbox' ? 0 : rank(a) - rank(b)) || b.addedAt - a.addedAt);
+  const placeLabel = nq ? 'Search' : place === 'all' ? 'All documents' : place === 'inbox' ? 'Inbox' : place === 'pinned' ? 'Pinned'
+    : place.startsWith('v:') ? DOC_VIEWS.find(v => 'v:' + v.id === place).label : (allTags.find(t => norm(t.t) === place.slice(2)) || { t: place.slice(2) }).t;
+  const recentDocs = recent.map(r => byId[r.id] && { ...byId[r.id], openedAt: r.at }).filter(Boolean).slice(0, 7);
+  const total = docs.reduce((n, d) => n + (d.size || 0), 0);
+
+  // Dropping files: on an open document it asks whether the file is a newer version; on a row it becomes that row's newest version.
+  const rowAt = pos => {
+    if (!pos) return null;
+    const r = window.devicePixelRatio || 1, el = document.elementFromPoint(pos.x / r, pos.y / r);
+    const row = el && el.closest && el.closest('[data-doc-drop]');
+    return row ? byId[row.getAttribute('data-doc-drop')] || null : null;
+  };
+  useEffect(() => {
+    if (!dropRef) return;
+    dropRef.current = {
+      // Returns what a drop here would do, for the hint in the middle of the window.
+      over: pos => {
+        if (sel) { setOverRow(null); return cmp ? null : 'Drop to add a newer version, or a separate document'; }
+        const row = rowAt(pos); setOverRow(row ? row.id : null);
+        return row ? `Drop to add as v${versionCount(row) + 1} of ${row.name}` : null;
+      },
+      leave: () => setOverRow(null),
+      drop: (infos, pos) => {
+        setOverRow(null);
+        if (infos.length !== 1) return false; // several files at once: the Add documents dialog sorts them out
+        if (sel && !cmp) { setDropAsk(infos); return true; }
+        const row = !sel && rowAt(pos);
+        if (row) { onDropVersion(row, infos[0]); return true; }
+        return false;
+      },
+    };
+    return () => { dropRef.current = null; };
+  });
+  useEffect(() => { if (!dragOver) setOverRow(null); }, [dragOver]);
+
+  // Keys: Esc goes back, Ctrl+F finds, Ctrl+U uploads a newer version, 1–4 set the status.
   const [focusTick, setFocusTick] = useState(0);
   useLayoutEffect(() => { if (focusTick && findIn.current) { findIn.current.focus(); findIn.current.select(); } }, [focusTick]);
   const openFind = () => { setFindOpen(true); setFocusTick(n => n + 1); };
   const stepFind = dir => setFindIdx(i => findN ? (i + dir + findN) % findN : 0);
   useEffect(() => {
-    const k = e => { if (mode === 'reader' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && sel) { e.preventDefault(); e.stopPropagation(); openFind(); } };
-    window.addEventListener('keydown', k, true); return () => window.removeEventListener('keydown', k, true);
-  }, [sel && sel.id, mode]);
-  // Esc in the reader goes back to the library (unless a menu, dialog or the find bar has it).
-  useEffect(() => {
-    if (mode !== 'reader') return;
+    if (!sel) return;
     const k = e => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
-      if (document.querySelector('[role=dialog],[role=menu],[role=listbox][data-open]')) return;
-      const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      setMode('table');
+      const typing = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); openFind(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'u') { e.preventDefault(); e.stopPropagation(); onUploadVersion(sel); return; }
+      if (e.key === 'Escape' && !e.defaultPrevented && !typing && !document.querySelector('[role=dialog],[role=menu],[role=listbox][data-open]')) { if (dropAsk) setDropAsk(null); else if (cmp) setCmp(null); else back(); }
     };
-    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
-  }, [mode]);
-  // Back in the library, the document you were reading stays highlighted and in view.
-  useEffect(() => { if (mode === 'table' && sel && tableRef.current) { const el = tableRef.current.querySelector(`[data-doc="${sel.id}"]`); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); } }, [mode]);
-  const total = docs.reduce((n, d) => n + (d.size || 0), 0);
-  const move = (dir, box) => { const i = flat.findIndex(d => sel && d.id === sel.id); const n = flat[Math.min(flat.length - 1, Math.max(0, i + dir))]; if (n) { setSelKey(n.id); const el = box && box.querySelector(`[data-doc="${n.id}"],[data-doc-in="${n.id}"]`); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); } };
-  // Clicking a new document marks it as seen: it leaves the Inbox and stays selected.
-  const viewerRef = useRef(null);
-  const pick = (d, focusViewer) => { setSelKey(d.id); if (d.inbox) onSeen(d); if (focusViewer && viewerRef.current) viewerRef.current.focus(); };
-  const open = d => { pick(d); setMode('reader'); };
-  const shownFile = sel && viewVer ? { ...sel, ...viewVer, id: sel.id + '@' + viewVer.file } : sel;
-  const listKeys = box => e => {
+    window.addEventListener('keydown', k, true); return () => window.removeEventListener('keydown', k, true);
+  }, [sel && sel.id, cmp, dropAsk]);
+  useEffect(() => { setFindIdx(0); }, [sel && sel.id, viewVer]);
+  const listKeys = e => {
     if (e.target !== e.currentTarget) return;
-    if (e.key === 'ArrowDown') { e.preventDefault(); move(1, box()); }
-    if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, box()); }
-    if (e.key === 'Enter' && sel) { e.preventDefault(); if (mode === 'table') open(sel); else pick(sel, true); }
-    const ds = DOC_STATUSES.find(s => s.key === e.key); if (ds && sel && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); onSetStatus(sel, ds.id); }
-    if (e.key === 'U' && e.shiftKey && sel) { e.preventDefault(); onMerge(sel); }
+    const rows = [...e.currentTarget.querySelectorAll('[data-doc-drop]')];
+    const i = rows.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); rows[Math.min(rows.length - 1, i + 1)].focus(); }
   };
-  const verChip = d => (d.versions || []).length > 0 && <span className="shrink-0 rounded px-1 font-mono text-[10px] text-muted-foreground ui-fill">v{versionCount(d)}</span>;
-  const inboxActs = (d, target) => (
-    <>
-      {target && <button type="button" title={`Add as v${versionCount(target) + 1} of ${titleOf(target)}`} onClick={e => { e.stopPropagation(); onAddVersion(target, d); }} className="flex h-6 items-center rounded px-1.5 text-[11px] ui-fill">New version</button>}
-      <button type="button" title="Link to a task" aria-label={`Link ${d.name} to a task`} onClick={e => { e.stopPropagation(); onAttach(d); }} className="flex size-6 items-center justify-center rounded text-muted-foreground hover:text-foreground ui-quiet"><I.paperclip className="size-3.5" /></button>
-      <button type="button" title="Dismiss" aria-label={`Dismiss ${d.name}`} onClick={e => { e.stopPropagation(); onDelete(d, true); }} className={cn('flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10', danger)}><I.x className="size-3.5" /></button>
-    </>
-  );
-  const groupHead = (id, label, count, dot, badge) => (
-    <button type="button" onClick={() => setShut(id)} aria-expanded={!shut[id]}
-      className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[.05em] text-muted-foreground hover:text-foreground">
-      <I.down className={cn('size-3 shrink-0 transition-transform', shut[id] && '-rotate-90')} />
-      {dot && <span className={cn('size-1.5 shrink-0 rounded-full', dot)} />}
-      <span className="truncate">{label}</span>
-      {badge ? <span className="rounded-full bg-blue-500 px-1.5 text-[10px] font-medium normal-case tracking-normal text-white">{count} new</span> : <span className="tnum font-mono font-normal tracking-normal">{count}</span>}
+  const rowKeys = d => e => {
+    if (e.target !== e.currentTarget) return;
+    const rows = [...listRef.current.querySelectorAll('[data-doc-drop]')], i = rows.indexOf(e.currentTarget);
+    if (e.key === 'ArrowDown') { e.preventDefault(); rows[Math.min(rows.length - 1, i + 1)].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); (rows[i - 1] || listRef.current).focus(); }
+    if (e.key === 'Enter') { e.preventDefault(); open(d); }
+    const ds = DOC_STATUSES.find(s => s.key === e.key); if (ds && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); onSetStatus(d, ds.id); }
+    if (e.key === 'U' && e.shiftKey) { e.preventDefault(); onMerge(d); }
+  };
+
+  /* ---------- Sidebar ---------- */
+  const navItem = (id, label, icon, count, badge) => (
+    <button key={id} type="button" onClick={() => { setPlace(id); setQ(''); if (sel) back(); }} aria-current={place === id && !nq ? 'page' : undefined}
+      className={cn('flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-[13px]', place === id && !nq ? 'text-foreground ui-fill' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground')}>
+      {icon}<span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
+      {badge ? <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-blue-500 px-1.5 text-[10.5px] font-semibold text-white">{count}</span>
+        : count != null && <span className="tnum font-mono text-[11px]">{count}</span>}
     </button>
   );
+  const fold = (id, label, n) => (
+    <button type="button" onClick={() => setShut('side-' + id)} aria-expanded={!shut['side-' + id]} className="mt-3 flex h-7 w-full items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+      <I.down className={cn('size-3 transition-transform', dimIcon, shut['side-' + id] && '-rotate-90')} />{label}<span className="ml-auto tnum font-mono text-[11px]">{n}</span>
+    </button>
+  );
+  const sidebar = (
+    <nav aria-label="Document views" className={cn('w-44 shrink-0 flex-col overflow-y-auto pr-4 lg:w-52', sel ? 'hidden lg:flex' : 'flex')}>
+      {navItem('all', 'All documents', <I.file className={cn('size-4', dimIcon)} />, library.length)}
+      {navItem('inbox', 'Inbox', <I.inbox className={cn('size-4', dimIcon)} />, inbox.length, inbox.length > 0)}
+      {pinned.some(id => byId[id]) && navItem('pinned', 'Pinned', <I.star className={cn('size-4', dimIcon)} />, pinned.filter(id => byId[id]).length)}
+      {fold('views', 'Views', DOC_VIEWS.length)}
+      {!shut['side-views'] && DOC_VIEWS.map(v => navItem('v:' + v.id, v.label, <I.layers className={cn('size-4', dimIcon)} />, library.filter(v.test).length))}
+      {fold('tags', 'Tags', allTags.length)}
+      {!shut['side-tags'] && allTags.map(t => navItem('t:' + norm(t.t), t.t, <span className={cn('w-4 text-center text-sm leading-none', dimIcon)}>#</span>, t.n))}
+      {!shut['side-tags'] && !allTags.length && <div className="px-2 py-1 text-xs text-muted-foreground/70">Tag a document to see it here.</div>}
+    </nav>
+  );
 
-  /* ---------- Library table ---------- */
-  const linkCell = d => {
-    if (!d.links.length) return <span className="text-xs text-muted-foreground/70">None</span>;
-    const l = d.links[0];
+  /* ---------- Library ---------- */
+  const counts = d => {
+    const c = docComments(d).length;
     return (
-      <span className="flex min-w-0 items-center gap-1.5" title={d.links.length > 1 ? d.links.map(x => x.task.title || 'Untitled').join(', ') : undefined}>
-        <button type="button" onClick={e => { e.stopPropagation(); onOpenTask(l.task.id, l.archived); }} className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium ui-fill">
-          <span className={cn('size-1.5 shrink-0 rounded-full', (S[l.task.status] || S.todo).dot)} /><span className="truncate">{l.task.title || 'Untitled'}{l.archived ? ' (archived)' : ''}</span>
-        </button>
-        {d.links.length > 1 && <span className="tnum shrink-0 font-mono text-[11px] text-muted-foreground">+{d.links.length - 1}</span>}
+      <span className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-muted-foreground">
+        {c > 0 && <span className="inline-flex items-center gap-1" title={`${c} ${c === 1 ? 'comment' : 'comments'}`}><I.chat className={cn('size-3', dimIcon)} />{c}</span>}
+        {d.links.length > 0 && <span className="inline-flex items-center gap-1" title={d.links.map(l => l.task.title || 'Untitled').join(', ')}><I.paperclip className={cn('size-3', dimIcon)} />{d.links.length}</span>}
       </span>
     );
   };
-  const tRow = (d, hits) => {
-    const on = sel && sel.id === d.id;
-    const target = d.inbox ? findVersionTarget(d.name, docs, d.id) : null;
+  const iconBtn = (icon, label, fn, extra) => (
+    <button type="button" aria-label={label} title={label} onClick={e => { e.stopPropagation(); fn(); }}
+      className={cn('flex size-7 shrink-0 items-center justify-center rounded-md hover:text-foreground ui-quiet', dimIcon, extra)}>{icon}</button>
+  );
+  const rowActs = d => {
+    if (d.inbox) {
+      const target = findVersionTarget(d.name, docs, d.id);
+      return (
+        <>
+          {target && <button type="button" title={`Add as v${versionCount(target) + 1} of ${target.name}`} onClick={e => { e.stopPropagation(); onAddVersion(target, d); }} className="flex h-7 items-center rounded-md px-2 text-xs ui-fill">Add as v{versionCount(target) + 1}</button>}
+          {iconBtn(<I.paperclip className="size-3.5" />, 'Link to a task', () => onAttach(d))}
+          {iconBtn(<I.x className="size-3.5" />, 'Dismiss', () => onDelete(d, true), cn('hover:bg-destructive/10', danger))}
+        </>
+      );
+    }
     return (
-      <div key={(hits != null ? 't-' : '') + d.id} data-doc={hits != null ? undefined : d.id} role="option" aria-selected={on} onClick={() => open(d)}
-        className={cn('dg-row dg-body group cursor-default text-[13px]', on ? 'bg-muted/70' : 'hover:bg-muted/50')}>
-        <div className="pl-2.5">
-          {d.inbox && <span className="size-1.5 shrink-0 rounded-full bg-blue-500" />}
-          <FileBadge kind={d.kind} className="h-5 w-5 shrink-0 rounded text-[6px]" />
-          <span className="min-w-0 truncate font-medium" title={d.name}>{tq ? <HL text={titleOf(d)} q={tq} /> : titleOf(d)}</span>
-          {verChip(d)}
-          {hits != null && <span className="shrink-0 font-mono text-[11px] text-amber-600 dark:text-amber-400">{hits}×</span>}
-        </div>
-        <div onClick={e => e.stopPropagation()}><DocStatusPicker doc={d} onSetStatus={onSetStatus} quiet /></div>
-        <div>{linkCell(d)}</div>
-        <div><span className="tnum font-mono text-xs text-muted-foreground">{fmtSize(d.size)}</span></div>
-        <div><span className="truncate font-mono text-xs text-muted-foreground" title={fmtDay(d.addedAt)}>{relTime(d.addedAt)}</span></div>
-        <div className="dg-acts">
-          {d.inbox ? inboxActs(d, target) : <>
-            <button type="button" title={IS_MAC ? 'Open in its Mac app' : 'Open in its Windows app'} aria-label={`Open ${d.name} in its ${IS_MAC ? 'Mac' : 'Windows'} app`} onClick={e => { e.stopPropagation(); openExternal(d); }} className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground ui-quiet"><I.external className="size-3.5" /></button>
-            <button type="button" title="Save a copy" aria-label={`Save a copy of ${d.name}`} onClick={e => { e.stopPropagation(); onDownload(d); }} className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground ui-quiet"><I.download className="size-3.5" /></button>
-            <button type="button" title="Delete document" aria-label={`Delete ${d.name}`} onClick={e => { e.stopPropagation(); onDelete(d, false); }} className={cn('flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10', danger)}><I.trash className="size-3.5" /></button>
-          </>}
-        </div>
+      <>
+        {iconBtn(<I.upload className="size-3.5" />, 'Upload new version', () => onUploadVersion(d))}
+        <DocTagPicker doc={d} allTags={allTags.map(t => t.t)} onSetTags={onSetTags}
+          trigger={p => <button {...p} type="button" aria-label="Add tag" title="Add tag" onClick={e => { e.stopPropagation(); p.onClick(); }} className={cn('flex size-7 shrink-0 items-center justify-center rounded-md hover:text-foreground ui-quiet', dimIcon)}><span className="text-sm leading-none">#</span></button>} />
+        {iconBtn(<I.trash className="size-3.5" />, 'Delete document', () => onDelete(d, false), cn('hover:bg-destructive/10', danger))}
+      </>
+    );
+  };
+  const row = d => {
+    const st = docStatus(d), hits = hitsIn(d), over = overRow === d.id;
+    return (
+      <div key={d.id} data-doc-drop={d.id} role="option" tabIndex={-1} aria-selected={false} onClick={() => open(d)} onKeyDown={rowKeys(d)}
+        className={cn('group relative flex h-9 cursor-default items-center gap-2.5 rounded-lg px-2 text-[13px] focus-visible:bg-muted/60 focus-visible:outline-none',
+          over ? 'bg-blue-500/10 ring-[1.5px] ring-inset ring-blue-400' : 'hover:bg-muted/50')}>
+        {d.inbox ? <span className="flex size-6 shrink-0 items-center justify-center"><span className="size-2 rounded-full bg-blue-500" /></span>
+          : <span onClick={e => e.stopPropagation()}><DocStatusDot doc={d} onSetStatus={onSetStatus} /></span>}
+        <span className={cn('min-w-0 truncate', st === 'outdated' && !d.inbox && 'opacity-55')} title={d.name}>{tq ? <HL text={d.name} q={tq} /> : d.name}</span>
+        <DocVersionBadge doc={d} onPick={v => { open(d); setViewVer(v); }} onUpload={onUploadVersion} />
+        {hits > 0 && <span className="shrink-0 font-mono text-[11px] text-muted-foreground" title="Matches inside the document">{hits}× inside</span>}
+        <span className="flex-1" />
+        {over ? <span className="shrink-0 text-xs text-blue-400">Drop to add as v{versionCount(d) + 1}</span> : (
+          <>
+            <span className="flex items-center gap-3 group-hover:hidden [@media(hover:none)]:hidden">{counts(d)}<span className="w-20 shrink-0 whitespace-nowrap text-right font-mono text-[11px] text-muted-foreground" title={fmtDay(d.addedAt)}>{relTime(d.addedAt)}</span></span>
+            <span className="hidden items-center gap-0.5 group-hover:flex [@media(hover:none)]:flex">{rowActs(d)}</span>
+          </>
+        )}
       </div>
     );
   };
-  const tHead = (id, label, count, dot, badge) => (
-    <div key={'h-' + id} className="dg-row dg-group"><div className="pl-2.5">{groupHead(id, label, count, dot, badge)}</div><div /><div /><div /><div /><div /></div>
+  const card = d => (
+    <button key={d.id} data-doc-drop={d.id} type="button" onClick={() => open(d)} title={d.name}
+      className={cn('flex min-w-0 flex-col gap-2 rounded-xl p-2 text-left hover:bg-muted/50', overRow === d.id && 'bg-blue-500/10 ring-[1.5px] ring-inset ring-blue-400')}>
+      <span className="flex h-28 items-center justify-center rounded-lg ui-fill"><FileBadge kind={d.kind} className="h-9 w-9 rounded-md text-[9px]" /></span>
+      <span className="flex min-w-0 items-center gap-2 px-0.5"><span className={cn('size-2 shrink-0 rounded-full', d.inbox ? 'bg-blue-500' : DSt[docStatus(d)].dot)} /><span className="min-w-0 truncate text-[12.5px] font-medium">{d.name}</span></span>
+    </button>
   );
-  const tSub = (label, n) => (
-    <div className="dg-row dg-group"><div className="pl-2.5 text-[11px] font-semibold uppercase tracking-[.05em] text-muted-foreground">{label}<span className="ml-1.5 font-mono font-normal normal-case tracking-normal">{n}</span></div><div /><div /><div /><div /><div /></div>
+  const legend = (
+    <span className="ml-auto hidden items-center gap-3 text-[11.5px] text-muted-foreground lg:flex">
+      {DOC_GROUP_ORDER.map(id => <span key={id} className="inline-flex items-center gap-1.5"><span className={cn('size-1.5 rounded-full', DSt[id].dot)} />{DSt[id].label}</span>)}
+    </span>
   );
-  const table = (
-    <div ref={tableRef} role="listbox" tabIndex={0} aria-label="Documents" onKeyDown={listKeys(() => tableRef.current)}
-      className={cn('doc-grid mt-3 min-h-0 flex-1 overflow-auto rounded-lg pb-2 focus-visible:outline-none', dragOver && 'ring-2 ring-ring')}>
-      <div className="min-w-[760px]">
-        <div className="dg-row dg-headrow sticky top-0 z-[1] bg-[hsl(var(--page))]">
-          <div className="pl-[38px]">Document</div><div>Status</div><div>Linked tasks</div><div>Size</div><div>Updated</div><div />
+  const recentRow = !nq && place === 'all' && recentDocs.length > 0 && (
+    <section className="mb-5">
+      <div className="mb-2 flex h-6 items-center">
+        <span className="text-[13px] font-semibold underline decoration-muted-foreground/50 decoration-dotted underline-offset-4" title={`Shows what you opened on ${MY}. Other devices keep their own list.`}>Recently opened by you</span>
+      </div>
+      <div className="grid grid-cols-4 gap-3.5 lg:grid-cols-7">
+        {recentDocs.map(d => (
+          <button key={d.id} type="button" onClick={() => open(d)} title={d.name} className="flex min-w-0 flex-col gap-1.5 rounded-lg text-left">
+            <span className="flex h-[74px] items-center justify-center rounded-lg ui-fill"><FileBadge kind={d.kind} className="h-7 w-7 rounded text-[7px]" /></span>
+            <span className="truncate text-xs font-medium">{d.name}</span>
+            <span className="-mt-1 font-mono text-[10.5px] text-muted-foreground">{relTime(d.openedAt)}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+  const libraryView = (
+    <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <h1 className="m-0 min-w-0 truncate text-xl font-semibold tracking-tight" title={placeLabel}>{placeLabel}</h1>
+        <span className="text-sm text-muted-foreground">{shown.length} {shown.length === 1 ? 'file' : 'files'}{place === 'all' && !nq && total ? `, ${fmtSize(total)}` : ''}</span>
+        <div className="ml-auto flex items-center gap-1.5">
+          <PageSearch value={q} onChange={setQ} placeholder="Search documents" />
+          <Button variant="outline" size="icon-sm" className={cn('shadow-none', dimIcon)} onClick={async () => { setSpin(true); try { await onRefresh(); } finally { setSpin(false); } }}
+            aria-label="Check watch folders now" title={hasWatch ? 'Check watch folders now' : 'Check watch folders now (add one in Settings)'}><I.refresh className={cn(spin && 'animate-spin')} /></Button>
+          <DropdownMenu quiet trigger={p => <Button {...p} variant="outline" size="sm" className="shadow-none"><span className={dimIcon}>{layout === 'grid' ? <I.grid /> : <I.rows />}</span>View: {layout === 'grid' ? 'Grid' : 'List'}</Button>}
+            items={[{ label: 'List', icon: <I.rows className={dimIcon} />, shortcut: layout === 'list' ? '✓' : '', onSelect: () => setLayout('list') }, { label: 'Grid', icon: <I.grid className={dimIcon} />, shortcut: layout === 'grid' ? '✓' : '', onSelect: () => setLayout('grid') }]} />
         </div>
-        {tq ? (
-          <>
-            {tSub('Names', byName.length)}
-            {byName.map(d => tRow(d))}
-            {byName.length === 0 && <div className="px-10 py-2 text-xs text-muted-foreground/70">No names match.</div>}
-            {tSub('Inside documents', `${textTotal} ${textTotal === 1 ? 'match' : 'matches'} in ${byText.length}`)}
-            {byText.map(d => tRow(d, countHits(texts[d.file], tq)))}
-            {byText.length === 0 && <div className="px-10 py-2 text-xs text-muted-foreground/70">{indexing ? 'Still reading your documents…' : 'No document contains this text.'}</div>}
-          </>
+      </div>
+      <div ref={listRef} role="listbox" tabIndex={0} aria-label="Documents" onKeyDown={listKeys} className={cn('mt-4 min-h-0 flex-1 overflow-y-auto pb-2 focus-visible:outline-none', dragOver && !overRow && 'rounded-lg ring-2 ring-ring')}>
+        {docs.length === 0 ? (
+          <Empty icon={<I.file />} title="No documents yet" description={`Drag files from WhatsApp or ${IS_MAC ? 'Finder' : 'File Explorer'} onto this window, or add a watch folder in Settings so new files arrive here by themselves.`}>
+            <Button variant="outline" size="sm" onClick={() => onAdd([])}><I.upload />Add documents</Button>
+          </Empty>
         ) : (
           <>
-            {inbox.length > 0 && <>{tHead('inbox', 'Inbox', inbox.length, null, true)}{!shut.inbox && inbox.map(d => tRow(d))}</>}
-            {groups.map(g => <React.Fragment key={g.id}>{tHead(g.id, g.label, g.docs.length, g.dot)}{!shut[g.id] && g.docs.map(d => tRow(d))}</React.Fragment>)}
-            {flat.length === 0 && inbox.length === 0 && groups.length === 0 && <div className="px-3 py-8 text-center text-sm text-muted-foreground">No documents match.</div>}
+            {recentRow}
+            <div className="mb-1 flex h-6 items-center px-0.5"><span className="text-[13px] font-semibold">{nq ? 'Results' : placeLabel}</span>{place !== 'inbox' && legend}</div>
+            {layout === 'grid' && !nq ? <div className="grid grid-cols-3 gap-2 lg:grid-cols-5">{shown.map(card)}</div> : shown.map(row)}
+            {shown.length === 0 && <div className="px-3 py-8 text-center text-sm text-muted-foreground">{nq ? 'No documents match.' : place === 'inbox' ? 'Nothing new. Files from watch folders and drops land here first.' : 'Nothing here yet.'}</div>}
           </>
         )}
       </div>
     </div>
   );
 
-  /* ---------- Reader ---------- */
-  const rRow = (d, inside) => {
-    const on = sel && sel.id === d.id;
-    const target = d.inbox ? findVersionTarget(d.name, docs, d.id) : null;
-    const hits = inside ? countHits(texts[d.file], tq) : 0;
-    const snips = inside ? snippetsAll(texts[d.file], tq) : [];
-    const shown = moreOf[d.id] ? snips : snips.slice(0, 3);
-    return (
-      <div key={(inside ? 't-' : '') + d.id} data-doc={inside ? undefined : d.id} data-doc-in={inside ? d.id : undefined} role="option" aria-selected={on} onClick={() => pick(d)} onDoubleClick={() => pick(d, true)}
-        className={cn('group cursor-default rounded-md px-2 text-[13px]', on ? 'bg-muted' : 'hover:bg-muted/50')}>
-        <div className="flex h-8 items-center gap-2">
-          {d.inbox ? <span className="size-1.5 shrink-0 rounded-full bg-blue-500" /> : <span className={cn('size-1.5 shrink-0 rounded-full', DSt[docStatus(d)].dot)} />}
-          <span className={cn('min-w-0 flex-1 truncate', on && 'font-semibold')} title={d.name}>{inside || !tq ? titleOf(d) : <HL text={titleOf(d)} q={tq} />}</span>
-          {inside && <span className="shrink-0 font-mono text-[11px] text-amber-600 dark:text-amber-400">{hits}×</span>}
-          {d.inbox ? (
-            <span className="flex shrink-0 items-center gap-0.5">
-              <span className="text-[11px] text-muted-foreground group-hover:hidden">{relTime(d.addedAt)}</span>
-              <span className="hidden gap-0.5 group-hover:flex [@media(hover:none)]:flex">{inboxActs(d, target)}</span>
-            </span>
-          ) : d.links.length > 0 && <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] text-muted-foreground" title={d.links.map(l => l.task.title || 'Untitled').join(', ')}><I.paperclip className="size-3" />{d.links.length}</span>}
-        </div>
-        {inside && (
-          <div className="-mt-1 grid pb-1.5 pl-3.5">
-            {shown.map((m, i) => (
-              <button key={i} type="button" onClick={e => { e.stopPropagation(); jumpTo(d, i); }} title={`Go to match ${i + 1}`}
-                className={cn('flex min-w-0 items-baseline gap-1.5 rounded px-1.5 py-0.5 text-left text-xs hover:bg-background/60 hover:text-foreground', on && findOpen && findIdx === i ? 'bg-background/70 text-foreground' : 'text-muted-foreground')}>
-                {d.kind === 'pdf' && <span className="tnum w-7 shrink-0 font-mono text-[10px] text-muted-foreground/70">p.{m.page}</span>}
-                <span className="min-w-0 truncate">{m.pre}<mark className="rounded-sm bg-amber-400/25 px-px text-amber-700 dark:text-amber-300">{m.hit}</mark>{m.post}</span>
-              </button>
-            ))}
-            {snips.length > 3 && <button type="button" onClick={e => { e.stopPropagation(); setMoreOf(x => ({ ...x, [d.id]: !x[d.id] })); }} className="w-fit rounded px-1.5 py-0.5 text-left text-xs text-muted-foreground/80 hover:text-foreground">{moreOf[d.id] ? 'Show fewer' : `${snips.length - 3} more`}</button>}
-          </div>
-        )}
-      </div>
-    );
-  };
-  const rHead = (id, label, count, dot, badge) => <div key={'h-' + id} className="flex h-8 items-center px-2 pt-1">{groupHead(id, label, count, dot, badge)}<span className="ml-2 h-px flex-1 bg-border" /></div>;
-  const readerList = railed ? (
-    <div className="flex w-11 shrink-0 flex-col items-center gap-1">
-      <button type="button" onClick={() => setRailed(false)} aria-label="Show the document list" title="Show the document list" className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground ui-quiet"><I.panelLeft className="size-4" /></button>
-      <div ref={listRef} role="listbox" tabIndex={0} aria-label="Documents" onKeyDown={listKeys(() => listRef.current)} className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto py-1 focus-visible:outline-none">
-        {flat.map(d => (
-          <button key={d.id} data-doc={d.id} type="button" role="option" aria-selected={sel && sel.id === d.id} aria-label={titleOf(d)} title={`${titleOf(d)}\n${d.name}`} onClick={() => pick(d)}
-            className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md', sel && sel.id === d.id ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground')}>
-            <I.file className="size-4" />
-            <span className={cn('absolute bottom-1 right-1 size-1.5 rounded-full ring-2 ring-[hsl(var(--page))]', d.inbox ? 'bg-blue-500' : DSt[docStatus(d)].dot)} />
-          </button>
-        ))}
-      </div>
-    </div>
-  ) : (
-    <div className={cn('flex w-full shrink-0 flex-col gap-2 lg:w-[clamp(260px,24%,340px)]', 'max-h-[40%] lg:max-h-none')}>
-      <div className="flex items-center gap-1.5">
-        <PageSearch value={q} onChange={setQ} placeholder="Search documents" />
-        <button type="button" onClick={() => setRailed(true)} aria-label="Fold the list into a rail" title="Fold the list into a rail" className="hidden size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground ui-fill lg:flex"><I.panelLeft className="size-4" /></button>
-      </div>
-      <div ref={listRef} role="listbox" tabIndex={0} aria-label="Documents" onKeyDown={listKeys(() => listRef.current)} className={cn('min-h-0 flex-1 overflow-y-auto pb-1 focus-visible:outline-none', dragOver && 'rounded-md ring-2 ring-ring')}>
-        {tq ? (
-          <>
-            <div className="flex items-center gap-1.5 px-2 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-[.05em] text-muted-foreground">Names<span className="font-mono font-normal normal-case tracking-normal">{byName.length}</span></div>
-            {byName.map(d => rRow(d, false))}
-            {byName.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground/70">No names match.</div>}
-            <div className="flex items-center gap-1.5 px-2 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-[.05em] text-muted-foreground">Inside documents<span className="font-mono font-normal normal-case tracking-normal">{textTotal} in {byText.length}</span></div>
-            {byText.map(d => rRow(d, true))}
-            {byText.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground/70">{indexing ? 'Still reading your documents…' : 'No document contains this text.'}</div>}
-          </>
-        ) : (
-          <>
-            {inbox.length > 0 && <>{rHead('inbox', 'Inbox', inbox.length, null, true)}{!shut.inbox && inbox.map(d => rRow(d, false))}</>}
-            {groups.map(g => <React.Fragment key={g.id}>{rHead(g.id, g.label, g.docs.length, g.dot)}{!shut[g.id] && g.docs.map(d => rRow(d, false))}</React.Fragment>)}
-            {inbox.length === 0 && groups.length === 0 && <div className="px-3 py-6 text-center text-sm text-muted-foreground">No documents match.</div>}
-          </>
-        )}
-      </div>
-    </div>
+  /* ---------- An open document ---------- */
+  const verAt = (d, n) => (n >= versionCount(d) ? null : (d.versions || [])[n - 1] || null);
+  const fileOf = (d, v) => (v ? { ...d, ...v, id: d.id + '@' + v.file } : d);
+  const verIdx = sel && viewVer ? (sel.versions || []).findIndex(v => v.file === viewVer.file) : -1;
+  const curN = sel ? (verIdx >= 0 ? verIdx + 1 : versionCount(sel)) : 0;
+  const shownFile = sel && fileOf(sel, viewVer);
+  const comments = sel ? docComments(sel) : [];
+  const quiet = (label, on, fn, title) => (
+    <button type="button" onClick={fn} aria-pressed={on} title={title || label}
+      className={cn('h-7 shrink-0 rounded-md px-2 text-[13px]', on ? 'text-foreground ui-fill' : 'text-muted-foreground hover:text-foreground')}>{label}</button>
   );
-  const ib = (icon, label, fn, on) => <button type="button" aria-label={label} title={label} onClick={fn} aria-pressed={on} className={cn('flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground', on ? 'bg-muted text-foreground' : 'ui-quiet')}>{icon}</button>;
-  const cur = viewVer || sel;
-  const detailsPanel = sel && (
-    <aside aria-label="Document details" className="hidden w-64 shrink-0 flex-col gap-5 overflow-y-auto pb-2 pt-1 lg:flex">
-      <section className="flex flex-col gap-1.5">
-        <div className="text-[11px] font-medium uppercase tracking-[.05em] text-muted-foreground">Linked tasks</div>
-        {sel.links.map(l => (
-          <div key={l.task.id} className="group flex h-8 items-center gap-2 rounded-md pl-2 pr-1 ui-fill">
-            <span className={cn('size-1.5 shrink-0 rounded-full', (S[l.task.status] || S.todo).dot)} />
-            <button type="button" onClick={() => onOpenTask(l.task.id, l.archived)} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium hover:underline underline-offset-2">{l.task.title || 'Untitled'}{l.archived ? ' (archived)' : ''}</button>
-            {!l.archived && <button type="button" onClick={() => onRemove(sel, l.task.id)} aria-label={`Unlink from ${l.task.title || 'Untitled'}`} title="Unlink" className={cn('flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 hover:bg-destructive/10 hover:opacity-100', danger)}><I.x className="size-3" /></button>}
-          </div>
-        ))}
-        <button type="button" onClick={() => onAttach(sel)} className="flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-muted-foreground hover:text-foreground ui-quiet"><I.plus className="size-3.5" />Link a task</button>
-      </section>
-      <section className="flex flex-col gap-1.5">
-        <div className="text-[11px] font-medium uppercase tracking-[.05em] text-muted-foreground">Details</div>
-        <dl className="m-0 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-y-1.5 text-[13px]">
-          <dt className="text-muted-foreground">File</dt><dd className="m-0 truncate font-mono text-xs leading-5">{cur.name}</dd>
-          <dt className="text-muted-foreground">Type</dt><dd className="m-0 truncate">{(extOf(cur.name) || sel.kind || '').toUpperCase()}</dd>
-          <dt className="text-muted-foreground">Size</dt><dd className="m-0 font-mono text-xs leading-5">{fmtSize(cur.size)}</dd>
-          <dt className="text-muted-foreground">Added</dt><dd className="m-0 truncate" title={new Date(cur.addedAt).toLocaleString()}>{fmtDay(cur.addedAt)}</dd>
-        </dl>
-      </section>
-      <section className="flex flex-col gap-1">
-        <div className="mb-0.5 text-[11px] font-medium uppercase tracking-[.05em] text-muted-foreground">Versions</div>
-        <button type="button" onClick={() => setViewVer(null)} className={cn('flex h-8 items-center gap-2 rounded-md px-2 text-left text-[13px]', !viewVer ? 'bg-muted' : 'hover:bg-muted/50')}>
-          <span className="flex-1 truncate">v{versionCount(sel)} · current</span><span className="font-mono text-[11px] text-muted-foreground">{fmtDay(sel.addedAt)}</span>
-        </button>
-        {(sel.versions || []).map((v, i) => ({ v, i })).reverse().map(({ v, i }) => (
-          <button key={v.file} type="button" onClick={() => setViewVer(v)} className={cn('flex h-8 items-center gap-2 rounded-md px-2 text-left text-[13px]', viewVer === v ? 'bg-muted' : 'hover:bg-muted/50')}>
-            <span className="flex-1 truncate text-muted-foreground">v{i + 1}</span><span className="font-mono text-[11px] text-muted-foreground">{fmtDay(v.addedAt)}</span>
-          </button>
-        ))}
-        <button type="button" onClick={() => onUploadVersion(sel)} className="flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-muted-foreground hover:text-foreground ui-quiet"><I.upload className="size-3.5" />Upload new version</button>
-      </section>
-      <section>
-        <button type="button" onClick={() => onDelete(sel, !!sel.inbox)} className={cn('flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-muted-foreground hover:bg-destructive/10', danger)}><I.trash className="size-3.5" />{sel.inbox ? 'Dismiss' : 'Delete document'}</button>
-      </section>
-    </aside>
+  const verPick = (side, n) => (
+    <DropdownMenu align="end" quiet
+      trigger={p => <button {...p} type="button" className="inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-xs ui-fill">v{n}<I.down className={cn('size-3', dimIcon)} /></button>}
+      items={Array.from({ length: versionCount(sel) }, (_, i) => versionCount(sel) - i).map(k => ({ label: `v${k}${k === versionCount(sel) ? ' · current' : ''}`, shortcut: k === n ? '✓' : fmtDay((verAt(sel, k) || sel).addedAt), onSelect: () => setCmp(c => ({ ...c, [side]: k })) }))} />
   );
-  const viewer = (
-    <div ref={viewerRef} tabIndex={-1} className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border text-card-foreground focus-visible:outline-none ui-card">
-      {sel ? (
+  const bar = sel && (
+    <div className="flex h-10 shrink-0 items-center gap-2">
+      <button type="button" onClick={cmp ? () => setCmp(null) : back} aria-label={cmp ? 'Back to the document' : 'Back to documents (Esc)'} title={cmp ? 'Back to the document (Esc)' : 'Back to documents (Esc)'}
+        className={cn('flex size-7 shrink-0 items-center justify-center rounded-md hover:text-foreground ui-quiet', dimIcon)}><I.left className="size-4" /></button>
+      <h1 className="m-0 min-w-0 truncate text-[15px] font-semibold" title={sel.name}>{sel.name}</h1>
+      {cmp ? (
         <>
-          <div className="flex h-11 shrink-0 items-center gap-2 pl-3 pr-1.5">
-            <span className="tnum min-w-0 truncate font-mono text-xs text-muted-foreground">{fmtSize(cur.size)} · {relTime(cur.addedAt)}</span>
-            {(sel.versions || []).length > 0 && (
-              <DropdownMenu align="start"
-                trigger={p => <button {...p} type="button" className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-muted-foreground hover:text-foreground ui-fill">{viewVer ? `v${sel.versions.indexOf(viewVer) + 1}` : `v${versionCount(sel)}`} of {versionCount(sel)}<I.down className="size-3" /></button>}
-                items={[
-                  { label: `v${versionCount(sel)} (current), ${fmtDay(sel.addedAt)}`, icon: <I.check />, onSelect: () => setViewVer(null) },
-                  ...sel.versions.map((v, i) => ({ label: `v${i + 1}, ${fmtDay(v.addedAt)}`, icon: <I.file />, onSelect: () => setViewVer(v) })).reverse(),
-                  'sep',
-                  { label: 'Upload new version…', icon: <I.upload />, onSelect: () => onUploadVersion(sel) },
-                  { label: 'Merge existing documents…', icon: <I.layers />, shortcut: '⇧U', onSelect: () => onMerge(sel) },
-                ]} />
-            )}
-            {!details && sel.links.length > 0 && <span className="hidden shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground xl:inline-flex" title={sel.links.map(l => l.task.title || 'Untitled').join(', ')}><I.paperclip className="size-3" />{sel.links.length}</span>}
-            <div className="ml-auto flex shrink-0 items-center gap-0.5">
-              {ib(<I.search className="size-4" />, kb('Find in document (Ctrl+F)'), openFind)}
-              {ib(<I.external className="size-4" />, IS_MAC ? 'Open in its Mac app' : 'Open in its Windows app', () => openExternal(shownFile))}
-              {ib(<I.download className="size-4" />, 'Save a copy', () => onDownload(shownFile))}
-              {ib(<I.paperclip className="size-4" />, 'Link to a task', () => onAttach(sel))}
-              <DropdownMenu trigger={p => <button {...p} type="button" aria-label={`More for ${sel.name}`} className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground ui-quiet"><I.more className="size-4" /></button>}
-                items={[
-                  { label: 'Upload new version…', icon: <I.upload />, onSelect: () => onUploadVersion(sel) },
-                  { label: 'Merge into versions…', icon: <I.layers />, shortcut: '⇧U', onSelect: () => onMerge(sel) },
-                  'sep',
-                  { label: sel.inbox ? 'Dismiss' : 'Delete document', icon: <I.trash />, destructive: true, onSelect: () => onDelete(sel, !!sel.inbox) },
-                ]} />
-              <span className="mx-1 h-4 w-px bg-border" />
-              {ib(<I.panelRight className="size-4" />, details ? 'Hide details' : 'Show details', () => setDetails(!details), details)}
-            </div>
-          </div>
-          {viewVer && (
-            <div className="flex items-center gap-3 bg-muted/50 px-3 py-1.5 text-xs">
-              <span className="text-muted-foreground">You’re looking at an older version.</span>
-              <button type="button" className="font-medium underline underline-offset-2" onClick={() => { onMakeCurrent(sel, viewVer); setViewVer(null); }}>Make it current</button>
-              <button type="button" className="text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => setViewVer(null)}>Back to the latest</button>
-            </div>
-          )}
-          {findOpen && (
-            <div className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-1.5 text-xs">
-              <div className="relative w-56">
-                <I.search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <input ref={findIn} value={findQ} onChange={e => { setFindQ(e.target.value); setFindIdx(0); }} placeholder="Find in document" aria-label="Find in document"
-                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setFindOpen(false); setFindQ(''); } }}
-                  className="h-7 w-full rounded-md border pl-7 pr-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ui-field" />
-              </div>
-              <span className="tnum min-w-[4.5rem] text-muted-foreground">{findQ.trim().length < 2 ? '' : findN ? `${Math.min(findIdx + 1, findN)} of ${findN}${findPages ? `, page ${findPages[findIdx]}` : ''}` : 'No matches'}</span>
-              <Button variant="outline" size="icon-sm" className="h-7 w-7 shadow-none" aria-label="Previous match" title="Previous (Shift+Enter)" disabled={!findN} onClick={() => stepFind(-1)}><I.up /></Button>
-              <Button variant="outline" size="icon-sm" className="h-7 w-7 shadow-none" aria-label="Next match" title="Next (Enter)" disabled={!findN} onClick={() => stepFind(1)}><I.down /></Button>
-              {findPages && findN > 0 && <span className="text-muted-foreground">Jumps to the page in PDFs</span>}
-              <button type="button" aria-label="Close find" onClick={() => { setFindOpen(false); setFindQ(''); }} className="ml-auto flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"><I.x className="size-3.5" /></button>
-            </div>
-          )}
-          <DocPreview file={shownFile} className="min-h-0 flex-1 rounded-none border-0" find={findOpen ? findQ : ''} findIdx={findIdx} onFindCount={(n, pages) => { setFindN(n); setFindPages(pages); }} />
-        </>
-      ) : <DocPreview file={null} className="flex-1 rounded-none border-0" />}
-    </div>
-  );
-  const viewSwitch = (
-    <div role="tablist" aria-label="View" className="inline-flex h-9 shrink-0 items-center rounded-lg bg-muted p-1 text-muted-foreground">
-      {[['table', 'Library', I.rows], ['reader', 'Reader', I.panelLeft]].map(([id, label, Ic]) => (
-        <button key={id} role="tab" type="button" aria-selected={mode === id} aria-label={label} title={label + (id === 'table' ? ' (Esc from the reader)' : '')} disabled={id === 'reader' && !sel}
-          onClick={() => { if (id === 'reader' && sel) pick(sel); setMode(id); }}
-          className={cn('inline-flex h-7 items-center justify-center rounded-md px-2 transition-colors disabled:opacity-40', mode === id ? 'bg-background text-foreground shadow' : 'hover:text-foreground')}><Ic className="size-4" /></button>
-      ))}
-    </div>
-  );
-  const statusFilter = (
-    <Select variant="chip" label="Filter by status" value={stF} onChange={setStF} searchable={false}
-      renderValue={o => <span>{o.value === 'all' ? 'Status' : `Status: ${o.label}`}</span>} options={[{ value: 'all', label: 'All' }, ...DOC_STATUSES.map(s => ({ value: s.id, label: s.label, icon: <span className={cn('size-2 rounded-full', s.dot)} /> }))]} />
-  );
-  const sortPick = (
-    <Select variant="chip" label="Sort documents" value={sort} onChange={setSort} searchable={false} icon={<I.updown className="size-3.5 shrink-0" />}
-      renderValue={o => <span>{o.label}</span>} options={[{ value: 'new', label: 'Newest' }, { value: 'name', label: 'Name' }, { value: 'size', label: 'Size' }]} />
-  );
-  const refreshBtn = (
-    <Button variant="outline" size="icon-sm" className="shadow-none" onClick={async () => { setSpin(true); try { await onRefresh(); } finally { setSpin(false); } }}
-      aria-label="Check watch folders now" title={hasWatch ? 'Check watch folders now' : 'Check watch folders now (add one in Settings)'}>
-      <I.refresh className={cn(spin && 'animate-spin')} />
-    </Button>
-  );
-  return (
-    <div ref={wrap} className="flex flex-col" style={{ height }}>
-      {mode !== 'reader' || docs.length === 0 ? (
-        <>
-          <PageHead title="Documents" sub={`${docs.length} ${docs.length === 1 ? 'file' : 'files'}${total ? `, ${fmtSize(total)}` : ''}`} />
-          <PageBar>
-            <PageSearch value={q} onChange={setQ} placeholder="Search documents" />
-            {statusFilter}
-            {mixed && <FilterTabs label="File type" value={kind} onChange={setKind}
-              items={[['all', 'All'], ['pdf', 'PDF'], ['word', 'Word'], ['html', 'HTML'], ['other', 'Other']].filter(([id]) => id === 'all' || counts[id] > 0).map(([id, label]) => ({ id, label, count: counts[id] }))} />}
-            <div className="ml-auto flex items-center gap-1.5">
-              {refreshBtn}
-              {sortPick}
-              {docs.length > 0 && viewSwitch}
-            </div>
-          </PageBar>
-          {docs.length === 0 ? (
-            <Card className={cn('mt-3 flex flex-1 items-center justify-center', dragOver && 'ring-2 ring-ring')}>
-              <Empty icon={<I.file />} title="No documents yet"
-                description={`Drag files from WhatsApp or ${IS_MAC ? 'Finder' : 'File Explorer'} onto this window, or add a watch folder in Settings so new files arrive here by themselves.`}>
-                <Button variant="outline" size="sm" onClick={() => onAdd([])}><I.upload />Add documents</Button>
-              </Empty>
-            </Card>
-          ) : table}
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">v{cmp.a} → v{cmp.b}</span>
+          <span className="flex-1" />
+          <Button size="sm" variant="outline" className="shadow-none" onClick={() => setCmp(null)}>Done</Button>
         </>
       ) : (
         <>
-          <div className="flex min-h-9 shrink-0 items-center gap-2.5">
-            <Button variant="outline" size="sm" className="shrink-0 shadow-none" onClick={() => setMode('table')} title="Back to the library (Esc)"><I.left />Library</Button>
-            <span className="shrink-0 text-muted-foreground/60">/</span>
-            <h1 className="m-0 min-w-0 truncate text-xl font-semibold tracking-tight" title={sel ? sel.name : undefined}>{sel ? titleOf(sel) : 'Documents'}</h1>
-            {sel && <DocStatusPicker doc={sel} onSetStatus={onSetStatus} />}
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">{viewSwitch}</div>
-          </div>
-          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
-            {readerList}
-            {viewer}
-            {details && detailsPanel}
-          </div>
+          <DocStatusDot doc={sel} onSetStatus={onSetStatus} size="sm" />
+          <DocVersionBadge doc={sel} current={curN} onPick={v => setViewVer(v)} onUpload={onUploadVersion} />
+          <span className="flex-1" />
+          {versionCount(sel) > 1 && quiet('Compare', false, () => setCmp({ a: Math.max(1, versionCount(sel) - 1), b: versionCount(sel) }), 'Compare versions side by side')}
+          {quiet(comments.length ? `Comments ${comments.length}` : 'Comments', panel === 'comments', () => setPanel(panel === 'comments' ? null : 'comments'))}
+          {quiet(`${sel.links.length} ${sel.links.length === 1 ? 'task' : 'tasks'}`, panel === 'tasks', () => setPanel(panel === 'tasks' ? null : 'tasks'))}
+          <DropdownMenu quiet trigger={p => <button {...p} type="button" aria-label={`More for ${sel.name}`} className={cn('flex size-7 items-center justify-center rounded-md hover:text-foreground ui-quiet', dimIcon)}><I.more className="size-4" /></button>}
+            items={[
+              { label: 'Upload new version…', icon: <I.upload className={dimIcon} />, shortcut: kb('Ctrl U'), onSelect: () => onUploadVersion(sel) },
+              { label: 'Merge into versions…', icon: <I.layers className={dimIcon} />, shortcut: '⇧U', onSelect: () => onMerge(sel) },
+              { label: 'Find in document', icon: <I.search className={dimIcon} />, shortcut: kb('Ctrl F'), onSelect: openFind },
+              { label: 'Save a copy', icon: <I.download className={dimIcon} />, onSelect: () => onDownload(shownFile) },
+              { label: pinned.includes(sel.id) ? 'Unpin' : 'Pin', icon: <I.star className={dimIcon} />, onSelect: () => togglePin(sel) },
+              'sep',
+              { label: sel.inbox ? 'Dismiss' : 'Delete document', icon: <I.trash />, destructive: true, onSelect: () => onDelete(sel, !!sel.inbox) },
+            ]} />
         </>
       )}
+    </div>
+  );
+  const findBar = findOpen && !cmp && (
+    <div className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-1.5 text-xs">
+      <div className="relative w-56">
+        <I.search className={cn('pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2', dimIcon)} />
+        <input ref={findIn} value={findQ} onChange={e => { setFindQ(e.target.value); setFindIdx(0); }} placeholder="Find in document" aria-label="Find in document"
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setFindOpen(false); setFindQ(''); } }}
+          className="h-7 w-full rounded-md pl-7 pr-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ui-field" />
+      </div>
+      <span className="tnum min-w-[4.5rem] text-muted-foreground">{findQ.trim().length < 2 ? '' : findN ? `${Math.min(findIdx + 1, findN)} of ${findN}${findPages ? `, page ${findPages[findIdx]}` : ''}` : 'No matches'}</span>
+      <Button variant="outline" size="icon-sm" className="h-7 w-7 shadow-none" aria-label="Previous match" title="Previous (Shift+Enter)" disabled={!findN} onClick={() => stepFind(-1)}><I.up /></Button>
+      <Button variant="outline" size="icon-sm" className="h-7 w-7 shadow-none" aria-label="Next match" title="Next (Enter)" disabled={!findN} onClick={() => stepFind(1)}><I.down /></Button>
+      <button type="button" aria-label="Close find" onClick={() => { setFindOpen(false); setFindQ(''); }} className={cn('ml-auto flex size-6 items-center justify-center rounded hover:bg-muted hover:text-foreground', dimIcon)}><I.x className="size-3.5" /></button>
+    </div>
+  );
+  const page = sel && (cmp ? (
+    <div className="flex min-h-0 flex-1 gap-3">
+      {['a', 'b'].map(side => (
+        <div key={side} className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl ui-card">
+          <div className="flex h-10 shrink-0 items-center gap-2 px-2">{verPick(side, cmp[side])}<span className="text-xs text-muted-foreground">{fmtDay((verAt(sel, cmp[side]) || sel).addedAt)}</span></div>
+          <DocPreview file={fileOf(sel, verAt(sel, cmp[side]))} className="min-h-0 flex-1 rounded-none border-0" />
+        </div>
+      ))}
+    </div>
+  ) : (
+    <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl ui-card">
+      {viewVer && (
+        <div className="flex items-center gap-3 bg-muted/50 px-3 py-1.5 text-xs">
+          <span className="text-muted-foreground">You’re reading v{curN}, an older version.</span>
+          <button type="button" className="font-medium underline underline-offset-2" onClick={() => { onMakeCurrent(sel, viewVer); setViewVer(null); }}>Make it current</button>
+          <button type="button" className="text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => setViewVer(null)}>Back to the latest</button>
+        </div>
+      )}
+      {findBar}
+      <DocPreview file={shownFile} className="min-h-0 flex-1 rounded-none border-0" find={findOpen ? findQ : ''} findIdx={findIdx} onFindCount={(n, pages) => { setFindN(n); setFindPages(pages); }} />
+      {dropAsk && (
+        <div className="absolute inset-0 z-[3] flex items-center justify-center gap-3 bg-black/70" onClick={() => setDropAsk(null)}>
+          <button type="button" autoFocus onClick={e => { e.stopPropagation(); onDropVersion(sel, dropAsk[0]); setDropAsk(null); }}
+            className="flex h-36 w-52 flex-col items-center justify-center gap-1.5 rounded-xl bg-blue-500/15 px-4 text-center ring-[1.5px] ring-inset ring-blue-400 hover:bg-blue-500/20">
+            <I.layers className="size-5 text-blue-400" /><span className="text-sm font-semibold">Add as v{versionCount(sel) + 1}</span><span className="text-xs text-muted-foreground">Becomes the current version. Comments and tasks stay.</span>
+          </button>
+          <button type="button" onClick={e => { e.stopPropagation(); onAdd(dropAsk); setDropAsk(null); }}
+            className="flex h-36 w-40 flex-col items-center justify-center gap-1.5 rounded-xl bg-muted px-4 text-center hover:bg-muted/80">
+            <I.file className={cn('size-5', dimIcon)} /><span className="text-sm font-semibold">Separate document</span><span className="text-xs text-muted-foreground">Add it on its own</span>
+          </button>
+        </div>
+      )}
+    </div>
+  ));
+  const send = () => { const t = draft.trim(); if (!t) return; onComment(sel, t); setDraft(''); };
+  const commentsPanel = sel && (
+    <aside aria-label="Comments" className="flex w-72 shrink-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+        {comments.length === 0 && <div className="px-1 py-2 text-xs text-muted-foreground">No comments yet. Write one below. Any comment can become a task.</div>}
+        {comments.map(c => (
+          <div key={c.id} className="group rounded-lg px-2 py-2 hover:bg-muted/40">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-medium text-muted-foreground">{c.by || 'Someone'}</span>
+              <span className="font-mono text-[10.5px] text-muted-foreground/70" title={new Date(c.at || 0).toLocaleString()}>{relTime(c.at || 0)}</span>
+              <span className="ml-auto hidden items-center gap-0.5 group-hover:flex">
+                {!c.taskId && <button type="button" onClick={() => onCommentTask(sel, c)} className="h-6 rounded px-1.5 text-[11px] text-muted-foreground hover:text-foreground ui-fill">Create task</button>}
+                {(!c.by || norm(c.by) === norm(meName)) && <button type="button" aria-label="Delete comment" title="Delete comment" onClick={() => onDeleteComment(sel, c)} className={cn('flex size-6 items-center justify-center rounded hover:bg-destructive/10', dimIcon, danger)}><I.trash className="size-3" /></button>}
+              </span>
+            </div>
+            <p className="m-0 mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed">{c.text}</p>
+            {c.taskId && <button type="button" onClick={() => onOpenTask(c.taskId)} className="mt-1 text-[11px] text-blue-400 hover:underline">Task created</button>}
+          </div>
+        ))}
+      </div>
+      <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={2} placeholder="Add a comment" aria-label="Add a comment"
+        onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+        className="mt-2 w-full resize-none rounded-lg px-3 py-2 text-[13px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ui-field" />
+    </aside>
+  );
+  const tasksPanel = sel && (
+    <aside aria-label="Linked tasks" className="flex w-72 shrink-0 flex-col gap-0.5">
+      {sel.links.length === 0 && <div className="px-1 py-2 text-xs text-muted-foreground">Not linked to a task yet.</div>}
+      {sel.links.map(l => (
+        <div key={l.task.id} className="group flex h-9 items-center gap-2 rounded-lg pl-2 pr-1 hover:bg-muted/40">
+          <span className={cn('size-2 shrink-0 rounded-full', (S[l.task.status] || S.todo).dot)} />
+          <button type="button" onClick={() => onOpenTask(l.task.id, l.archived)} className="min-w-0 flex-1 truncate text-left text-[13px]" title={l.task.title || 'Untitled'}>{l.task.title || 'Untitled'}{l.archived ? ' (archived)' : ''}</button>
+          {!l.archived && <button type="button" onClick={() => onRemove(sel, l.task.id)} aria-label={`Unlink from ${l.task.title || 'Untitled'}`} title="Unlink" className={cn('hidden size-6 shrink-0 items-center justify-center rounded hover:bg-destructive/10 group-hover:flex', dimIcon, danger)}><I.x className="size-3" /></button>}
+        </div>
+      ))}
+      <button type="button" onClick={() => onAttach(sel)} className="mt-1 flex h-9 items-center gap-2 rounded-lg px-2 text-[13px] text-muted-foreground hover:text-foreground ui-quiet"><I.plus className={cn('size-3.5', dimIcon)} />Link a task</button>
+    </aside>
+  );
+  const openView = sel && (
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      {bar}
+      <div className="flex min-h-0 flex-1 gap-3">
+        {page}
+        {!cmp && panel === 'comments' && commentsPanel}
+        {!cmp && panel === 'tasks' && tasksPanel}
+      </div>
+    </div>
+  );
+  return (
+    <div ref={wrap} className="flex" style={{ height }}>
+      {sidebar}
+      {sel ? openView : libraryView}
     </div>
   );
 }
@@ -6210,6 +6232,8 @@ function WeeklyReportView({ ws, wsName, tasks, buckets, stages, labels, onOpenTa
    0.20.3: a release of fixes gets one short slide marked brief (no picture, just an icon and a line or two).
    Slides move on by themselves after 6 seconds while the bar at the top fills; holding the mouse down pauses. */
 const WHATS_NEW = [
+  { v: '0.22.0', title: 'A calmer home for your documents', img: 'docs-calm.webp',
+    points: ['Your files now live in one simple list with their real names. Click a status dot to change it, leave comments that turn into tasks, and drop in a newer version to see what changed.'] },
   { v: '0.21.0', title: 'Everyone on the same version', img: 'update-lock.webp',
     points: ['When your team moves to a new version, an older Taskit locks until it’s updated. One button downloads the update and restarts the app.', 'The same screen shows if you’re signed out, removed from the team, or sync keeps failing, with only the button that fixes it. Being offline never locks Taskit.'] },
   { v: '0.20.3', title: 'Tune-up day', brief: true, icon: 'sparkles',
@@ -6992,6 +7016,7 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
   const toggleRailPin = () => setRailPinned(p => { const n = !p; try { localStorage.setItem('tasks-rail-pinned', n ? '1' : '0'); } catch (e) {} if (!n) setRailHover(false); return n; });
   const [restoreSrc, setRestoreSrc] = useState(null);
   const [dragOver, setDragOver] = useState(false);
+  const [dropHint, setDropHint] = useState(null); // what a drop on the Documents page would do (0.22.0)
   const sheetDrop = useRef(null);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -7759,6 +7784,26 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
     toast(`Marked ${DSt[status].label}`, d.name, { undo: true });
   };
   const markDocSeen = d => saveLooseDocs(l => l.map(x => x.id === d.id ? (({ inbox, ...m }) => m)(x) : x));
+  // Tags and comments (0.22.0) live on the document record, in every task that has it, so they sync with it.
+  const setDocTags = (d, tags) => updateDocEverywhere(d.id, x => ({ ...x, tags: [...new Set(tags.map(t => String(t).trim()).filter(Boolean))] }));
+  const addDocComment = (d, text) => updateDocEverywhere(d.id, x => ({ ...x, comments: [...(Array.isArray(x.comments) ? x.comments : []), { id: newId(), by: me.name || '', text, at: Date.now() }] }));
+  const deleteDocComment = (d, c) => { updateDocEverywhere(d.id, x => ({ ...x, comments: (x.comments || []).filter(y => y.id !== c.id) })); toast('Comment deleted', undefined, { undo: true }); };
+  // A comment becomes a task linked to the document; the comment remembers its task.
+  const commentToTask = (d, c) => {
+    const taskId = newId();
+    const mark = x => ({ ...x, comments: (x.comments || []).map(y => y.id === c.id ? { ...y, taskId } : y) });
+    const file = mark(stripMeta(d)); delete file.inbox; delete file.source;
+    const title = c.text.replace(/\s+/g, ' ').trim().slice(0, 140);
+    const auto = automate({ id: taskId, title, status: 'todo', assignee: me.name || '', deadline: '', description: c.text.length > 140 ? c.text : '', priority: 'normal', checklist: [], project: '', bucket: '', files: [file], createdAt: Date.now(), timeSpent: 0, timerStartedAt: null }, null);
+    saveMany([auto.task, ...auto.created, ...auto.others]);
+    updateDocEverywhere(d.id, mark);
+    if (d.inbox || looseDocs.some(x => x.id === d.id)) saveLooseDocs(l => l.filter(x => x.id !== d.id));
+    notifyAuto(auto);
+    toast('Task created', title, { undo: true });
+  };
+  // A file dropped on a document becomes its newest version.
+  const dropVersion = async (target, info) => { const [m] = await uploadMany([info]); if (m) addVersion(target, m); };
+  const docsDrop = useRef(null);
   const [mergeFor, setMergeFor] = useState(null);
   // order: document ids, oldest first. The last becomes the current file; the record keeps the id, status and links of `doc`.
   const mergeDocs = (doc, order) => {
@@ -7768,7 +7813,10 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
     const hist = list.flatMap(d => [...(d.versions || []).map(pickV), pickV(d)]);
     const cur = hist.pop();
     const me0 = stripMeta(byId[doc.id]); delete me0.inbox;
-    const merged = { ...me0, ...cur, versions: hist, status: docStatus(byId[doc.id]) };
+    const uniq = (a, key) => { const seen = new Set(); return a.filter(x => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
+    const comments = uniq(list.flatMap(d => (Array.isArray(d.comments) ? d.comments : [])), c => c.id).sort((a, b) => (a.at || 0) - (b.at || 0));
+    const tags = uniq(list.flatMap(d => (Array.isArray(d.tags) ? d.tags : [])), t => norm(t));
+    const merged = { ...me0, ...cur, versions: hist, status: docStatus(byId[doc.id]), ...(comments.length ? { comments } : {}), ...(tags.length ? { tags } : {}) };
     replaceDocsEverywhere(order, merged);
     setMergeFor(null);
     toast(`Merged into ${hist.length + 1} versions`, merged.name, { undo: true });
@@ -7980,20 +8028,22 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
     toast('Document removed', file.name);
   };
   // Files dragged onto the window (from WhatsApp, File Explorer…) arrive as file paths.
-  const dropState = useRef({}); dropState.current = { sheetOpen: sheet.open, addOpen: addDocs.open };
+  const dropState = useRef({}); dropState.current = { sheetOpen: sheet.open, addOpen: addDocs.open, docs: view === 'docs' };
   useEffect(() => {
     let un = null, dead = false;
     getCurrentWebview().onDragDropEvent(async ev => {
       const p = ev.payload;
-      if (p.type === 'enter' || p.type === 'over') setDragOver(true);
-      else if (p.type === 'leave') setDragOver(false);
+      const ds = dropState.current, dz = ds.docs && !ds.sheetOpen && !ds.addOpen ? docsDrop.current : null; // the Documents page, when it's showing (0.22.0)
+      if (p.type === 'enter' || p.type === 'over') { setDragOver(true); setDropHint(dz ? dz.over(p.position) || null : null); }
+      else if (p.type === 'leave') { setDragOver(false); setDropHint(null); if (dz) dz.leave(); }
       else if (p.type === 'drop') {
-        setDragOver(false);
+        setDragOver(false); setDropHint(null);
         if (!p.paths || !p.paths.length) return;
         let infos = [];
         try { infos = await fileInfos(p.paths); } catch (e) { logWarn('Dropped files not read', e); }
         if (!infos.length) return;
         const s = dropState.current;
+        if (dz && dz.drop(infos, p.position)) return;
         if (s.addOpen) setAddDocs(a => ({ ...a, files: [...a.files, ...infos] }));
         else if (s.sheetOpen && sheetDrop.current) sheetDrop.current(infos);
         else setAddDocs({ open: true, files: infos });
@@ -8310,9 +8360,10 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
       ) : view === 'trash' ? (
         <TrashView items={trash} onRestore={id => { restoreTask(id); toast('Task restored'); }} onDeleteNow={t => setPurgeConfirm([t.id])} onEmpty={() => setPurgeConfirm(Object.keys(trash))} />
       ) : view === 'docs' ? (
-        <DocumentsView onRefresh={() => scanFolders(true)} hasWatch={(settings.watchFolders || []).length > 0} docs={docs} tasks={all} focusId={docFocus} dragOver={dragOver && !sheet.open && !addDocs.open} onAdd={fs => setAddDocs({ open: true, files: fs })} onDownload={downloadFile}
+        <DocumentsView onRefresh={() => scanFolders(true)} hasWatch={(settings.watchFolders || []).length > 0} docs={docs} tasks={all} focusId={docFocus} onFocused={() => setDocFocus(null)} dragOver={dragOver && !sheet.open && !addDocs.open} onAdd={fs => setAddDocs({ open: true, files: fs })} onDownload={downloadFile}
           onRemove={(file, taskId) => unlinkDoc(file, taskId)} onDelete={(f, dismiss) => { if (dismiss) { deleteDocEverywhere(stripMeta(f)); toast('Dismissed', f.name, { undo: true }); } else setDocDelete(f); }} onOpenTask={(id, isArchived) => { if (isArchived) setView('archive'); else openTask(id); }}
-          onAttach={f => setAttachDoc(f)} onSetStatus={setDocStatus} onSeen={markDocSeen} onMerge={d => setMergeFor(d)} onAddVersion={addVersion} onUploadVersion={uploadVersion} onMakeCurrent={makeCurrent} />
+          onAttach={f => setAttachDoc(f)} onSetStatus={setDocStatus} onSeen={markDocSeen} onMerge={d => setMergeFor(d)} onAddVersion={addVersion} onUploadVersion={uploadVersion} onMakeCurrent={makeCurrent}
+          onSetTags={setDocTags} onComment={addDocComment} onDeleteComment={deleteDocComment} onCommentTask={commentToTask} onDropVersion={dropVersion} dropRef={docsDrop} meName={me.name || ''} />
       ) : (<>
       {showSummary && <TimeSummary tasks={all} onHide={() => setShowSummary(false)} />}
 
@@ -8707,9 +8758,9 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
         description={'Everything currently in the app (tasks, documents, automations and profile) will be replaced with the contents of the backup. Consider backing up first.' + (cloudStatus().email ? ' Your team’s data in the cloud isn’t replaced: afterwards you choose whether ' + MY + ' uses the cloud’s data or combines both.' : '')}
         confirmLabel="Replace and restore" onConfirm={doRestore} onCancel={() => setRestoreSrc(null)} />
       {dragOver && (
-        <div className="pointer-events-none fixed inset-3 z-[95] flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-background/70 anim-fade">
-          <div className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-lg">
-            {sheet.open ? 'Drop to attach to this task' : addDocs.open ? 'Drop to add to the list' : 'Drop to add documents'}
+        <div className={cn('pointer-events-none fixed inset-3 z-[95] flex justify-center rounded-xl border-2 border-dashed border-primary anim-fade', dropHint ? 'items-end bg-background/30 pb-8' : 'items-center bg-background/70')}>
+          <div className="max-w-[80%] truncate rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-lg">
+            {sheet.open ? 'Drop to attach to this task' : addDocs.open ? 'Drop to add to the list' : dropHint || 'Drop to add documents'}
           </div>
         </div>
       )}

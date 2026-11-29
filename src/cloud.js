@@ -202,9 +202,20 @@ function mergeIds(base, mine, theirs, mineWins) {
   theirs.forEach(x => {
     if (!m.has(x.id)) { if (!b.has(x.id) || b.get(x.id) !== J(x)) out.push(x); return; } // removed here, unless changed there
     const mx = m.get(x.id);
-    out.push(J(mx) === J(x) ? x : b.get(x.id) === J(mx) ? x : b.get(x.id) === J(x) ? mx : mineWins ? mx : x);
+    // Both sides changed the same item: merge it field by field too (0.22.0), so two people commenting
+    // on the same document at once both keep their comment.
+    const bx = b.has(x.id) ? JSON.parse(b.get(x.id)) : null;
+    out.push(J(mx) === J(x) ? x : b.get(x.id) === J(mx) ? x : b.get(x.id) === J(x) ? mx : bx ? mergeFields(bx, mx, x, mineWins) : mineWins ? mx : x);
   });
   mine.forEach(x => { if (!t.has(x.id) && (!b.has(x.id) || b.get(x.id) !== J(x))) out.push(x); }); // added here
+  return out;
+}
+// A document's tags (0.22.0): what either side added stays, what either side removed goes.
+const isNames = a => Array.isArray(a) && a.every(x => typeof x === 'string');
+function mergeNames(base, mine, theirs) {
+  const b = isNames(base) ? base : [], key = x => x.trim().toLowerCase(), has = (l, x) => l.some(y => key(y) === key(x));
+  const out = theirs.filter(x => has(mine, x) || !has(b, x));
+  mine.forEach(x => { if (!has(out, x) && !has(b, x)) out.push(x); });
   return out;
 }
 export function mergeFields(base, mine, theirs, mineWins) {
@@ -217,6 +228,7 @@ export function mergeFields(base, mine, theirs, mineWins) {
     if (mj === tj || mj === bj) v = theirs[k];
     else if (tj === bj) v = mine[k];
     else if (byId(mine[k]) && byId(theirs[k])) v = mergeIds(base[k], mine[k], theirs[k], mineWins);
+    else if (k === 'tags' && isNames(mine[k]) && isNames(theirs[k])) v = mergeNames(base[k], mine[k], theirs[k]);
     else v = mineWins ? mine[k] : theirs[k];
     if (v !== undefined) out[k] = v;
   });
@@ -556,6 +568,17 @@ async function receiveNow(rows, policy = 'normal') {
         const mineWins = (s.dirtyAt[r.key] || srv(itemTime(lv)) || 0) > (r.edited_at || 0);
         const merged = mergeFields(sj === null ? null : JSON.parse(sj), lv, r.value, mineWins);
         s.shadow[r.key] = j; s.seenAt[r.key] = r.updated_at || s.seenAt[r.key];
+        patch[r.key] = merged;
+        if (J(merged) !== j) dirty.add(name); else delete s.dirtyAt[r.key];
+        continue;
+      }
+      else if (r.key.startsWith('l/looseDocs/') && lv && lv.v && r.value && r.value.v && !r.deleted) {
+        // A document that isn't linked to a task, changed here and by someone else (0.22.0): keep both sides'
+        // changes, so two comments or a comment and a tag never cancel each other.
+        const mineWins = (s.dirtyAt[r.key] || 0) > (r.edited_at || 0);
+        const base = sj === null ? null : JSON.parse(sj);
+        const merged = { ...r.value, v: mergeFields(base && base.v, lv.v, r.value.v, mineWins) };
+        s.shadow[r.key] = j; s.itemAt[r.key] = Math.max(s.itemAt[r.key] || 0, r.edited_at || 0);
         patch[r.key] = merged;
         if (J(merged) !== j) dirty.add(name); else delete s.dirtyAt[r.key];
         continue;

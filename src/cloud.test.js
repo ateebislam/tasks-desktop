@@ -64,6 +64,26 @@ describe('stores and rows', () => {
     expect(m.priority).toBe('high');
     expect(m.updatedAt).toBe(5);
   });
+
+  it('keeps both comments when two people comment on the same document at once', () => {
+    const doc = { id: 'd1', name: 'spec.pdf', comments: [{ id: 'c1', text: 'First' }] };
+    const base = task('a', { files: [doc] });
+    const mine = { ...base, files: [{ ...doc, comments: [...doc.comments, { id: 'c2', text: 'Mine' }] }] };
+    const theirs = { ...base, files: [{ ...doc, tags: ['SOW'], comments: [...doc.comments, { id: 'c3', text: 'Theirs' }] }] };
+    const m = T.mergeFields(base, mine, theirs, false);
+    expect(m.files).toHaveLength(1);
+    expect(m.files[0].comments.map(c => c.id).sort()).toEqual(['c1', 'c2', 'c3']);
+    expect(m.files[0].tags).toEqual(['SOW']);
+  });
+
+  it('keeps both tags when two people tag the same document, and honours a removal', () => {
+    const doc = { id: 'd1', name: 'spec.pdf', tags: ['SOW', 'Old'] };
+    const base = task('a', { files: [doc] });
+    const mine = { ...base, files: [{ ...doc, tags: ['SOW', 'Old', 'Mine'] }] };
+    const theirs = { ...base, files: [{ ...doc, tags: ['SOW', 'Theirs'] }] };
+    const m = T.mergeFields(base, mine, theirs, true);
+    expect(m.files[0].tags.sort()).toEqual(['Mine', 'SOW', 'Theirs']);
+  });
 });
 
 describe('D1: a file that can’t be read is never taken as empty', () => {
@@ -176,6 +196,26 @@ describe('A5: a row deleted outright in Supabase', () => {
     await T.receive([{ store: 'data', key: 't/a', value: null, deleted: true, updated_at: null, edited_at: Date.now(), device: null }], 'normal');
     expect(Object.keys(JSON.parse(files.data).tasks)).toEqual(['b']);
     expect(T.diff('data')).toEqual([]); // and it isn't sent back up
+  });
+});
+
+describe('0.22.0: an unlinked document changed on two PCs', () => {
+  it('keeps the comment made here and the one made there', async () => {
+    const doc = { id: 'd1', file: 'f.pdf', name: 'spec.pdf', comments: [{ id: 'c1', text: 'First' }] };
+    files.data = JSON.stringify({ version: 4, tasks: {}, looseDocs: [doc] });
+    await cloudReadStore('data');
+    agree('data', T.cache.data);
+    // Here: a second comment, not yet sent.
+    const mine = { ...doc, comments: [...doc.comments, { id: 'c2', text: 'Mine' }] };
+    files.data = JSON.stringify({ version: 4, tasks: {}, looseDocs: [mine] });
+    delete T.cache.data; await cloudReadStore('data');
+    // There: a third comment and a tag.
+    const theirs = { ...doc, tags: ['SOW'], comments: [...doc.comments, { id: 'c3', text: 'Theirs' }] };
+    await T.receive([{ store: 'data:items', key: 'l/looseDocs/d1', value: { v: theirs }, deleted: false, updated_at: '2026-02-01T00:00:00Z', edited_at: Date.now(), device: 'other' }], 'normal');
+    const out = JSON.parse(files.data).looseDocs[0];
+    expect(out.comments.map(c => c.id).sort()).toEqual(['c1', 'c2', 'c3']);
+    expect(out.tags).toEqual(['SOW']);
+    expect(T.diff('data').length).toBeGreaterThan(0); // the merged copy goes back up
   });
 });
 
