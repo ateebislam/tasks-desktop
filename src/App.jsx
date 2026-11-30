@@ -2536,7 +2536,117 @@ function useDocPreview(file) {
   }, [file && file.id, file && file.file]); // the id stays the same when a newer version is added (0.22.0)
   return st;
 }
-function DocPreview({ file, className, find, findIdx = 0, onFindCount }) {
+// Reads the text selected inside `root` (0.22.1): what it says, which PDF page it is on, and where it sits on screen.
+const readSelection = (root, sel, dx = 0, dy = 0) => {
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+  const text = sel.toString().replace(/\s+/g, ' ').trim();
+  const node = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+  if (!text || !node || (root && !root.contains(node))) return null;
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  const pg = node.closest && node.closest('[data-page]');
+  return { text: text.slice(0, 600), page: pg ? Number(pg.getAttribute('data-page')) : undefined, x: dx + r.left + r.width / 2, y: dy + r.top };
+};
+// PDFs you can select text in (0.22.1): pages are drawn with pdf.js with a text layer on top, so a
+// highlighted passage can become a comment or a task. Pages are drawn as they scroll into view.
+function PdfPage({ pdf, lib, n, size, width, root }) {
+  const box = useRef(null), canvas = useRef(null), layer = useRef(null);
+  const [near, setNear] = useState(n <= 2);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { setNear(true); return; }
+    const io = new IntersectionObserver(es => setNear(es.some(e => e.isIntersecting)), { root: root.current, rootMargin: '800px 0px' });
+    io.observe(el); return () => io.disconnect();
+  }, []);
+  const scale = width / size.w;
+  useEffect(() => {
+    if (!near || !width) return;
+    let dead = false, task = null, tl = null;
+    (async () => {
+      try {
+        const page = await pdf.getPage(n); if (dead || !canvas.current) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const vp = page.getViewport({ scale: scale * dpr });
+        const c = canvas.current; c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+        task = page.render({ canvasContext: c.getContext('2d'), viewport: vp });
+        await task.promise; if (dead || !layer.current) return;
+        layer.current.replaceChildren();
+        tl = new lib.TextLayer({ textContentSource: page.streamTextContent(), container: layer.current, viewport: page.getViewport({ scale }) });
+        await tl.render();
+        if (dead || !layer.current) return;
+        // Keeps a drag that passes over blank paper from jumping to the rest of the page (the pdf.js trick).
+        const end = document.createElement('div'); end.className = 'endOfContent'; layer.current.append(end);
+      } catch (e) { /* cancelled, or a page that can't be drawn */ }
+    })();
+    return () => { dead = true; try { task && task.cancel(); tl && tl.cancel(); } catch (e) {} };
+  }, [near, width]);
+  return (
+    <div ref={box} data-page={n} className="relative mx-auto mb-3 bg-white shadow-sm" style={{ width, height: Math.round(size.h * scale), '--scale-factor': scale }}>
+      {near && <><canvas key={width} ref={canvas} className="block h-full w-full" /><div ref={layer} className="textLayer" onMouseDown={e => { const l = e.currentTarget; l.classList.add('selecting'); window.addEventListener('mouseup', () => l.classList.remove('selecting'), { once: true }); }} /></>}
+    </div>
+  );
+}
+function PdfView({ url, title, goPage, onSelect }) {
+  const root = useRef(null);
+  const [doc, setDoc] = useState(null), [bad, setBad] = useState(false);
+  const [boxW, setBoxW] = useState(0), [zoom, setZoom] = useState(1), [cur, setCur] = useState(1);
+  useEffect(() => {
+    let dead = false, pdf = null; setDoc(null); setBad(false); setCur(1);
+    (async () => {
+      try {
+        const lib = await loadPdfjs();
+        pdf = await lib.getDocument({ data: new Uint8Array(await (await fetch(url)).arrayBuffer()), isEvalSupported: false }).promise;
+        const sizes = [];
+        for (let i = 1; i <= pdf.numPages; i++) {
+          if (i <= 40) { const v = (await pdf.getPage(i)).getViewport({ scale: 1 }); sizes.push({ w: v.width, h: v.height }); }
+          else sizes.push(sizes[sizes.length - 1]);
+        }
+        if (dead) { pdf.destroy(); return; }
+        setDoc({ pdf, lib, sizes });
+      } catch (e) { if (!dead) setBad(true); }
+    })();
+    return () => { dead = true; try { pdf && pdf.destroy(); } catch (e) {} };
+  }, [url]);
+  // The pages follow the width of the panel, a moment after it stops changing.
+  useEffect(() => {
+    const el = root.current; if (!el) return;
+    let t = null;
+    const fit = () => { clearTimeout(t); t = setTimeout(() => setBoxW(el.clientWidth), boxW ? 140 : 0); };
+    fit();
+    if (typeof ResizeObserver === 'undefined') return () => clearTimeout(t);
+    const ro = new ResizeObserver(fit); ro.observe(el);
+    return () => { clearTimeout(t); ro.disconnect(); };
+  }, [!!doc, bad]);
+  useEffect(() => {
+    if (!doc || !goPage || !root.current) return;
+    const el = root.current.querySelector(`[data-page="${goPage.n}"]`);
+    if (el) root.current.scrollTop = el.offsetTop - 8;
+  }, [goPage && goPage.tick, goPage && goPage.n, !!doc, boxW]);
+  if (bad) return <iframe title={title} src={url} className="h-full w-full bg-white" />;
+  if (!doc) return <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">Loading preview…</div>;
+  const width = Math.round(Math.max(220, Math.min(boxW - 32, 960)) * zoom);
+  const onScroll = () => {
+    const el = root.current, mid = el.scrollTop + el.clientHeight / 3;
+    let p = 1; el.querySelectorAll('[data-page]').forEach(x => { if (x.offsetTop <= mid) p = Number(x.getAttribute('data-page')); });
+    if (p !== cur) setCur(p);
+  };
+  const report = () => setTimeout(() => onSelect && onSelect(readSelection(root.current, window.getSelection())), 0);
+  const zb = 'flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40';
+  return (
+    <div className="relative h-full w-full">
+      <div ref={root} onScroll={onScroll} onMouseUp={report} onKeyUp={report} className="h-full overflow-auto px-4 pt-4">
+        {boxW > 0 && doc.sizes.map((sz, i) => <PdfPage key={i} pdf={doc.pdf} lib={doc.lib} n={i + 1} size={sz} width={width} root={root} />)}
+      </div>
+      <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg border bg-popover px-1.5 py-1 text-xs text-popover-foreground ui-float">
+        <span className="tnum whitespace-nowrap px-1.5 font-mono text-muted-foreground">{cur} / {doc.pdf.numPages}</span>
+        <span className="h-4 w-px bg-border" />
+        <button type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.5} onClick={() => setZoom(z => Math.max(0.5, +(z - 0.25).toFixed(2)))} className={zb}><span className="text-base leading-none">−</span></button>
+        <button type="button" title="Fit the width" onClick={() => setZoom(1)} className="tnum h-7 rounded-md px-1.5 font-mono text-muted-foreground hover:bg-muted hover:text-foreground">{Math.round(zoom * 100)}%</button>
+        <button type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 3} onClick={() => setZoom(z => Math.min(3, +(z + 0.25).toFixed(2)))} className={zb}><I.plus className="size-3.5" /></button>
+      </div>
+    </div>
+  );
+}
+function DocPreview({ file, className, find, findIdx = 0, onFindCount, onSelect, goPage }) {
   const st = useDocPreview(file);
   const frame = useRef(null), marks = useRef([]), pdfHits = useRef([]);
   const [frameReady, setFrameReady] = useState(0);
@@ -2553,6 +2663,19 @@ function DocPreview({ file, className, find, findIdx = 0, onFindCount }) {
     if (st && st.text != null && frame.current) { const ms = frame.current.querySelectorAll('mark[data-find]'); ms.forEach((m, i) => { m.classList.toggle('!bg-orange-500', i === findIdx); m.classList.toggle('!text-white', i === findIdx); }); const m = ms[findIdx]; if (m) { const pre = frame.current; pre.scrollTop += m.getBoundingClientRect().top - pre.getBoundingClientRect().top - pre.clientHeight / 2; } }
   }, [findIdx, st, fq, frameReady]);
   const pdfPage = st && st.pdf && fq.length > 1 && pdfHits.current[findIdx];
+  // Selected text in Word and HTML previews (0.22.1). The frame is sandboxed and runs no handlers, so it is looked at twice a second.
+  const selCb = useRef(onSelect); selCb.current = onSelect;
+  useEffect(() => {
+    if (!onSelect || !st || !st.html) return;
+    let last = '', sent = '';
+    const i = setInterval(() => {
+      const f = frame.current, d = f && f.contentDocument; if (!d) return;
+      const fr = f.getBoundingClientRect(), s = readSelection(null, d.getSelection(), fr.left, fr.top), t = s ? s.text : '';
+      if (t === last && t !== sent) { sent = t; selCb.current && selCb.current(s); } // unchanged for a moment: the drag is over
+      last = t;
+    }, 350);
+    return () => clearInterval(i);
+  }, [st, !!onSelect]);
   const msg = t => <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">{t}</div>;
   return (
     <div className={cn('overflow-hidden rounded-md border bg-muted/30 ui-inset', className)}>
@@ -2560,10 +2683,11 @@ function DocPreview({ file, className, find, findIdx = 0, onFindCount }) {
         : !st || st.loading ? msg('Loading preview…')
         : st.error ? msg('Couldn’t show a preview of this file. Save a copy to open it in its own app.')
         : st.none ? msg('There’s no preview for this file type. Save a copy to open it in its own app.')
+        : st.pdf && onSelect ? <PdfView url={st.pdf} title={file.name} onSelect={onSelect} goPage={pdfPage ? { n: pdfPage, tick: fq + ':' + findIdx } : goPage} />
         : st.pdf ? <iframe key={pdfPage || 0} title={file.name} src={pdfPage ? `${st.pdf}#page=${pdfPage}` : st.pdf} className="h-full w-full bg-white" />
         : st.img ? <img src={st.img} alt={file.name} className="h-full w-full object-contain" />
         : st.html ? <iframe ref={frame} title={file.name} sandbox="allow-same-origin" srcDoc={st.html} onLoad={() => setFrameReady(n => n + 1)} className="h-full w-full bg-white" />
-        : st.text != null ? <pre ref={frame} className="h-full overflow-auto whitespace-pre-wrap p-4 font-mono text-xs"><HL text={st.text} q={fq.length > 1 ? fq : ''} /></pre>
+        : st.text != null ? <pre ref={frame} onMouseUp={onSelect ? () => setTimeout(() => onSelect(readSelection(frame.current, window.getSelection())), 0) : undefined} className="h-full overflow-auto whitespace-pre-wrap p-4 font-mono text-xs"><HL text={st.text} q={fq.length > 1 ? fq : ''} /></pre>
         : null}
     </div>
   );
@@ -2770,7 +2894,7 @@ const DOC_VIEWS = [
   { id: 'outdated', label: 'Outdated', test: d => docStatus(d) === 'outdated' },
 ];
 const docTags = d => (Array.isArray(d.tags) ? d.tags.filter(t => typeof t === 'string' && t) : []);
-const docComments = d => (Array.isArray(d.comments) ? d.comments.filter(c => c && c.id && c.text) : []);
+const docComments = d => (Array.isArray(d.comments) ? d.comments.filter(c => c && c.id && (c.text || c.quote)) : []);
 // Icons in Documents are drawn a step dimmer than text (0.22.0).
 const dimIcon = 'text-muted-foreground/70';
 
@@ -2842,7 +2966,43 @@ function DocTagPicker({ doc, allTags, onSetTags, trigger }) {
   );
 }
 
-function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, onRemove, onDelete, onOpenTask, onAttach, onAddVersion, onUploadVersion, onMakeCurrent, onSetStatus, onSeen, onMerge, onSetTags, onComment, onDeleteComment, onCommentTask, onDropVersion, dropRef, meName, dragOver, focusId, onFocused }) {
+// Link a task (0.22.1): a list that opens right where you clicked, grouped by bucket, with each task's status on the right.
+function DocTaskPicker({ doc, tasks, stages = [], noun = 'bucket', onLink, trigger, align = 'start' }) {
+  const [q, setQ] = useState('');
+  const linked = new Set(doc.links.map(l => l.task.id));
+  const nq = norm(q);
+  const groups = new Map();
+  tasks.filter(t => !linked.has(t.id) && (!nq || norm(t.title).includes(nq) || norm(t.bucket).includes(nq)))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .forEach(t => { const k = t.bucket || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); });
+  const keys = [...groups.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
+  return (
+    <Popover align={align} className="w-[360px] max-w-[calc(100vw-16px)] p-1" trigger={trigger}>
+      {close => (
+        <div onClick={e => e.stopPropagation()}>
+          <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Search tasks" aria-label="Search tasks"
+            className="mb-1 h-8 w-full rounded-md px-2 text-[13px] focus-visible:outline-none ui-field" />
+          <div className="max-h-72 overflow-y-auto">
+            {keys.map(k => (
+              <div key={k || '-'}>
+                <div className="truncate px-2 pb-0.5 pt-2 text-[11px] font-medium text-muted-foreground" title={k || `No ${noun}`}>{k || `No ${noun}`}</div>
+                {groups.get(k).map(t => (
+                  <button key={t.id} type="button" onClick={() => { close(); onLink(doc, t.id); }} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-accent">
+                    <span className="min-w-0 flex-1 truncate" title={t.title || 'Untitled'}>{t.title || 'Untitled'}</span>
+                    <DefPill def={statusDef(t, stages)} className="max-w-[45%] shrink-0" />
+                  </button>
+                ))}
+              </div>
+            ))}
+            {!keys.length && <div className="px-2 py-2 text-xs text-muted-foreground">{nq ? 'No tasks match.' : 'No tasks to link.'}</div>}
+          </div>
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, onRemove, onDelete, onOpenTask, onAttach, onAddVersion, onUploadVersion, onMakeCurrent, onSetStatus, onSeen, onMerge, onSetTags, onComment, onDeleteComment, onCommentTask, onQuoteTask, onLinkTask, stages, bucketNoun, onDropVersion, dropRef, meName, dragOver, focusId, onFocused }) {
   const [q, setQ] = useState('');
   const texts = useDocTexts(docs);
   const [place, setPlace] = useState('all'); // all, inbox, pinned, v:<view>, t:<tag>
@@ -2866,6 +3026,11 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
   const [findOpen, setFindOpen] = useState(false), [findQ, setFindQ] = useState(''), [findIdx, setFindIdx] = useState(0), [findN, setFindN] = useState(0), [findPages, setFindPages] = useState(null);
   const findIn = useRef(null);
   const [draft, setDraft] = useState('');
+  const [pick, setPick] = useState(null); // text highlighted in the open document: { text, page, x, y }
+  const [quote, setQuote] = useState(null); // the passage the comment being written is about
+  const [goPage, setGoPage] = useState(null);
+  const draftIn = useRef(null), sideList = useRef(null);
+  const [listW, setListW] = useState(() => readPref('taskit.docs.listw', 260));
   const wrap = useRef(null), listRef = useRef(null);
   const [height, setHeight] = useState(600);
   useLayoutEffect(() => {
@@ -2875,8 +3040,8 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
   const byId = useMemo(() => Object.fromEntries(docs.map(d => [d.id, d])), [docs]);
   const sel = openId ? byId[openId] || null : null;
   // Opened from a search that matched inside the file: the find bar opens on that text.
-  const open = d => { if (d.inbox) onSeen(d); noteOpened(d); setOpenId(d.id); setViewVer(null); setCmp(null); setDropAsk(null); const t = q.trim(); if (t.length > 1 && countHits(texts[d.file], t) > 0) { setFindQ(t); setFindOpen(true); } };
-  const back = () => { setOpenId(null); setCmp(null); setViewVer(null); setFindOpen(false); };
+  const open = d => { if (d.inbox) onSeen(d); noteOpened(d); setOpenId(d.id); setViewVer(null); setCmp(null); setDropAsk(null); setPick(null); setQuote(null); setGoPage(null); const t = q.trim(); if (t.length > 1 && countHits(texts[d.file], t) > 0) { setFindQ(t); setFindOpen(true); } };
+  const back = () => { setOpenId(null); setCmp(null); setViewVer(null); setFindOpen(false); setPick(null); setQuote(null); };
   useEffect(() => { if (focusId && byId[focusId]) { open(byId[focusId]); onFocused && onFocused(); } }, [focusId]);
   useEffect(() => { if (openId && !byId[openId]) back(); }, [openId, byId]);
 
@@ -2972,7 +3137,7 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
     </button>
   );
   const sidebar = (
-    <nav aria-label="Document views" className={cn('w-44 shrink-0 flex-col overflow-y-auto pr-4 lg:w-52', sel ? 'hidden lg:flex' : 'flex')}>
+    <nav aria-label="Document views" className="flex w-44 shrink-0 flex-col overflow-y-auto pr-4 lg:w-52">
       {navItem('all', 'All documents', <I.file className={cn('size-4', dimIcon)} />, library.length)}
       {navItem('inbox', 'Inbox', <I.inbox className={cn('size-4', dimIcon)} />, inbox.length, inbox.length > 0)}
       {pinned.some(id => byId[id]) && navItem('pinned', 'Pinned', <I.star className={cn('size-4', dimIcon)} />, pinned.filter(id => byId[id]).length)}
@@ -3004,7 +3169,8 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
       return (
         <>
           {target && <button type="button" title={`Add as v${versionCount(target) + 1} of ${target.name}`} onClick={e => { e.stopPropagation(); onAddVersion(target, d); }} className="flex h-7 items-center rounded-md px-2 text-xs ui-fill">Add as v{versionCount(target) + 1}</button>}
-          {iconBtn(<I.paperclip className="size-3.5" />, 'Link to a task', () => onAttach(d))}
+          <DocTaskPicker doc={d} tasks={tasks} stages={stages} noun={bucketNoun} onLink={onLinkTask} align="end"
+            trigger={p => <button {...p} type="button" aria-label="Link to a task" title="Link to a task" onClick={e => { e.stopPropagation(); p.onClick(); }} className={cn('flex size-7 shrink-0 items-center justify-center rounded-md hover:text-foreground ui-quiet', dimIcon)}><I.paperclip className="size-3.5" /></button>} />
           {iconBtn(<I.x className="size-3.5" />, 'Dismiss', () => onDelete(d, true), cn('hover:bg-destructive/10', danger))}
         </>
       );
@@ -3179,7 +3345,7 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
         </div>
       )}
       {findBar}
-      <DocPreview file={shownFile} className="min-h-0 flex-1 rounded-none border-0" find={findOpen ? findQ : ''} findIdx={findIdx} onFindCount={(n, pages) => { setFindN(n); setFindPages(pages); }} />
+      <DocPreview file={shownFile} onSelect={setPick} goPage={goPage} className="min-h-0 flex-1 rounded-none border-0" find={findOpen ? findQ : ''} findIdx={findIdx} onFindCount={(n, pages) => { setFindN(n); setFindPages(pages); }} />
       {dropAsk && (
         <div className="absolute inset-0 z-[3] flex items-center justify-center gap-3 bg-black/70" onClick={() => setDropAsk(null)}>
           <button type="button" autoFocus onClick={e => { e.stopPropagation(); onDropVersion(sel, dropAsk[0]); setDropAsk(null); }}
@@ -3194,11 +3360,34 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
       )}
     </div>
   ));
-  const send = () => { const t = draft.trim(); if (!t) return; onComment(sel, t); setDraft(''); };
+  const send = () => { const t = draft.trim(); if (!t && !quote) return; onComment(sel, t, quote); setDraft(''); setQuote(null); };
+  // A comment about a passage takes you back to it: the page in a PDF, the words in other files.
+  const showQuote = c => { if (sel.kind === 'pdf' && c.page) setGoPage({ n: c.page, tick: Date.now() }); else { setFindQ(c.quote.slice(0, 80)); setFindIdx(0); setFindOpen(true); } };
+  const clearPick = () => { setPick(null); try { window.getSelection().removeAllRanges(); } catch (e) {} };
+  // The bar sits at the place the text was highlighted, so it goes away when that place moves.
+  useEffect(() => {
+    if (!pick) return;
+    const off = () => setPick(null);
+    window.addEventListener('scroll', off, true); window.addEventListener('resize', off);
+    return () => { window.removeEventListener('scroll', off, true); window.removeEventListener('resize', off); };
+  }, [pick]);
+  useEffect(() => { setPick(null); }, [panel, listW]);
+  const pickBar = pick && !cmp && !dropAsk && (
+    <div role="toolbar" aria-label="Selected text" onMouseDown={e => e.preventDefault()} style={{ left: Math.max(110, Math.min(pick.x, window.innerWidth - 110)), top: pick.y > 56 ? pick.y - 44 : pick.y + 28 }}
+      className="fixed z-[60] flex -translate-x-1/2 items-center gap-0.5 rounded-lg border bg-popover p-1 text-[13px] text-popover-foreground anim-pop ui-float">
+      <button type="button" className="flex h-7 items-center gap-1.5 rounded-md px-2 hover:bg-accent" onClick={() => { setQuote({ text: pick.text, page: pick.page }); setPanel('comments'); clearPick(); setTimeout(() => draftIn.current && draftIn.current.focus(), 60); }}><I.chat className={cn('size-3.5', dimIcon)} />Comment</button>
+      <button type="button" className="flex h-7 items-center gap-1.5 rounded-md px-2 hover:bg-accent" onClick={() => { onQuoteTask(sel, { text: pick.text, page: pick.page }); clearPick(); }}><I.listCheck className={cn('size-3.5', dimIcon)} />Create task</button>
+    </div>
+  );
+  const quoteBox = (c, fn) => (
+    <button type="button" onClick={fn} title={c.quote || c.text} className="mt-1 block w-full border-l-2 border-amber-400/70 pl-2 text-left text-xs leading-relaxed text-muted-foreground hover:text-foreground">
+      <span className="line-clamp-2">{c.quote || c.text}</span>{c.page ? <span className="font-mono text-[10.5px] text-muted-foreground/70">Page {c.page}</span> : null}
+    </button>
+  );
   const commentsPanel = sel && (
     <aside aria-label="Comments" className="flex w-72 shrink-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-        {comments.length === 0 && <div className="px-1 py-2 text-xs text-muted-foreground">No comments yet. Write one below. Any comment can become a task.</div>}
+        {comments.length === 0 && <div className="px-1 py-2 text-xs text-muted-foreground">No comments yet. Write one below, or highlight text in the document to comment on it. Any comment can become a task.</div>}
         {comments.map(c => (
           <div key={c.id} className="group rounded-lg px-2 py-2 hover:bg-muted/40">
             <div className="flex items-center gap-2 text-xs">
@@ -3209,12 +3398,19 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
                 {(!c.by || norm(c.by) === norm(meName)) && <button type="button" aria-label="Delete comment" title="Delete comment" onClick={() => onDeleteComment(sel, c)} className={cn('flex size-6 items-center justify-center rounded hover:bg-destructive/10', dimIcon, danger)}><I.trash className="size-3" /></button>}
               </span>
             </div>
-            <p className="m-0 mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed">{c.text}</p>
+            {c.quote && quoteBox(c, () => showQuote(c))}
+            {c.text && <p className="m-0 mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed">{c.text}</p>}
             {c.taskId && <button type="button" onClick={() => onOpenTask(c.taskId)} className="mt-1 text-[11px] text-blue-400 hover:underline">Task created</button>}
           </div>
         ))}
       </div>
-      <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={2} placeholder="Add a comment" aria-label="Add a comment"
+      {quote && (
+        <div className="mt-2 flex items-start gap-1 rounded-lg px-2 py-1.5 ui-fill">
+          <span className="min-w-0 flex-1 border-l-2 border-amber-400/70 pl-2 text-xs leading-relaxed text-muted-foreground"><span className="line-clamp-2" title={quote.text}>{quote.text}</span></span>
+          <button type="button" aria-label="Remove the highlighted text" title="Remove" onClick={() => setQuote(null)} className={cn('flex size-5 shrink-0 items-center justify-center rounded hover:text-foreground', dimIcon)}><I.x className="size-3" /></button>
+        </div>
+      )}
+      <textarea ref={draftIn} value={draft} onChange={e => setDraft(e.target.value)} rows={2} placeholder={quote ? 'Comment on the highlighted text' : 'Add a comment'} aria-label="Add a comment"
         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
         className="mt-2 w-full resize-none rounded-lg px-3 py-2 text-[13px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ui-field" />
     </aside>
@@ -3229,8 +3425,36 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
           {!l.archived && <button type="button" onClick={() => onRemove(sel, l.task.id)} aria-label={`Unlink from ${l.task.title || 'Untitled'}`} title="Unlink" className={cn('hidden size-6 shrink-0 items-center justify-center rounded hover:bg-destructive/10 group-hover:flex', dimIcon, danger)}><I.x className="size-3" /></button>}
         </div>
       ))}
-      <button type="button" onClick={() => onAttach(sel)} className="mt-1 flex h-9 items-center gap-2 rounded-lg px-2 text-[13px] text-muted-foreground hover:text-foreground ui-quiet"><I.plus className={cn('size-3.5', dimIcon)} />Link a task</button>
+      <DocTaskPicker doc={sel} tasks={tasks} stages={stages} noun={bucketNoun} onLink={onLinkTask}
+        trigger={p => <button {...p} type="button" className="mt-1 flex h-9 items-center gap-2 rounded-lg px-2 text-[13px] text-muted-foreground hover:text-foreground ui-quiet"><I.plus className={cn('size-3.5', dimIcon)} />Link a task</button>} />
     </aside>
+  );
+  // Beside an open document: the list it was opened from, with the open one marked. Drag its edge to resize (kept on this PC).
+  const listDocs = sel ? (shown.some(d => d.id === sel.id) ? shown : [...inbox, ...library.slice().sort((a, b) => rank(a) - rank(b) || b.addedAt - a.addedAt)]) : [];
+  const listTitle = sel && shown.some(d => d.id === sel.id) ? placeLabel : 'All documents';
+  const startResize = e => {
+    e.preventDefault();
+    const x0 = e.clientX, w0 = listW, el = e.currentTarget; let w = w0;
+    el.setPointerCapture(e.pointerId);
+    const move = ev => { w = Math.max(160, Math.min(480, w0 + ev.clientX - x0)); setListW(w); };
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); writePref('taskit.docs.listw', w); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  };
+  const docList = sel && (
+    <nav aria-label="Documents" className="relative flex shrink-0 flex-col pr-3" style={{ width: listW }}>
+      <div className="flex h-10 shrink-0 items-center gap-2 px-2 text-[13px] font-semibold"><span className="min-w-0 truncate" title={listTitle}>{listTitle}</span><span className="tnum font-mono text-[11px] font-normal text-muted-foreground">{listDocs.length}</span></div>
+      <div ref={sideList} className="mt-2 min-h-0 flex-1 overflow-y-auto">
+        {listDocs.map(d => (
+          <button key={d.id} data-side-doc={d.id} type="button" onClick={() => { if (d.id !== sel.id) open(d); }} aria-current={d.id === sel.id ? 'true' : undefined}
+            className={cn('flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-[13px]', d.id === sel.id ? 'text-foreground ui-fill' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground')}>
+            <span className={cn('size-2 shrink-0 rounded-full', d.inbox ? 'bg-blue-500' : DSt[docStatus(d)].dot)} />
+            <span className={cn('min-w-0 flex-1 truncate', docStatus(d) === 'outdated' && !d.inbox && d.id !== sel.id && 'opacity-55')} title={d.name}>{d.name}</span>
+          </button>
+        ))}
+      </div>
+      <div role="separator" aria-orientation="vertical" aria-label="Resize the document list" title="Drag to resize" onPointerDown={startResize}
+        className="absolute right-0.5 top-0 h-full w-1.5 cursor-col-resize rounded-full hover:bg-border active:bg-border" />
+    </nav>
   );
   const openView = sel && (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
@@ -3244,8 +3468,9 @@ function DocumentsView({ onRefresh, hasWatch, docs, tasks, onAdd, onDownload, on
   );
   return (
     <div ref={wrap} className="flex" style={{ height }}>
-      {sidebar}
+      {sel ? docList : sidebar}
       {sel ? openView : libraryView}
+      {sel && pickBar}
     </div>
   );
 }
@@ -6232,6 +6457,8 @@ function WeeklyReportView({ ws, wsName, tasks, buckets, stages, labels, onOpenTa
    0.20.3: a release of fixes gets one short slide marked brief (no picture, just an icon and a line or two).
    Slides move on by themselves after 6 seconds while the bar at the top fills; holding the mouse down pauses. */
 const WHATS_NEW = [
+  { v: '0.22.1', title: 'Highlight it, comment on it', img: 'docs-highlight.webp',
+    points: ['Highlight any text in a document to comment on it or turn it into a task. Your document list now stays on the left while you read, and Link a task opens as a small list right where you click.'] },
   { v: '0.22.0', title: 'A calmer home for your documents', img: 'docs-calm.webp',
     points: ['Your files now live in one simple list with their real names. Click a status dot to change it, leave comments that turn into tasks, and drop in a newer version to see what changed.'] },
   { v: '0.21.0', title: 'Everyone on the same version', img: 'update-lock.webp',
@@ -7786,21 +8013,25 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
   const markDocSeen = d => saveLooseDocs(l => l.map(x => x.id === d.id ? (({ inbox, ...m }) => m)(x) : x));
   // Tags and comments (0.22.0) live on the document record, in every task that has it, so they sync with it.
   const setDocTags = (d, tags) => updateDocEverywhere(d.id, x => ({ ...x, tags: [...new Set(tags.map(t => String(t).trim()).filter(Boolean))] }));
-  const addDocComment = (d, text) => updateDocEverywhere(d.id, x => ({ ...x, comments: [...(Array.isArray(x.comments) ? x.comments : []), { id: newId(), by: me.name || '', text, at: Date.now() }] }));
+  const addDocComment = (d, text, q) => updateDocEverywhere(d.id, x => ({ ...x, comments: [...(Array.isArray(x.comments) ? x.comments : []), { id: newId(), by: me.name || '', text, at: Date.now(), ...(q && q.text ? { quote: q.text, ...(q.page ? { page: q.page } : {}) } : {}) }] }));
   const deleteDocComment = (d, c) => { updateDocEverywhere(d.id, x => ({ ...x, comments: (x.comments || []).filter(y => y.id !== c.id) })); toast('Comment deleted', undefined, { undo: true }); };
   // A comment becomes a task linked to the document; the comment remembers its task.
   const commentToTask = (d, c) => {
     const taskId = newId();
-    const mark = x => ({ ...x, comments: (x.comments || []).map(y => y.id === c.id ? { ...y, taskId } : y) });
+    // The comment remembers its task. A passage turned straight into a task is noted the same way.
+    const mark = x => { const l = Array.isArray(x.comments) ? x.comments : []; return { ...x, comments: l.some(y => y.id === c.id) ? l.map(y => y.id === c.id ? { ...y, taskId } : y) : [...l, { ...c, taskId }] }; };
     const file = mark(stripMeta(d)); delete file.inbox; delete file.source;
-    const title = c.text.replace(/\s+/g, ' ').trim().slice(0, 140);
-    const auto = automate({ id: taskId, title, status: 'todo', assignee: me.name || '', deadline: '', description: c.text.length > 140 ? c.text : '', priority: 'normal', checklist: [], project: '', bucket: '', files: [file], createdAt: Date.now(), timeSpent: 0, timerStartedAt: null }, null);
+    const words = (c.text || c.quote || '').replace(/\s+/g, ' ').trim(), title = words.slice(0, 140);
+    const about = c.quote ? `“${c.quote}”\n${d.name}${c.page ? `, page ${c.page}` : ''}` : '';
+    const auto = automate({ id: taskId, title, status: 'todo', assignee: me.name || '', deadline: '', description: [c.text && (c.quote || words.length > 140) ? c.text : '', about].filter(Boolean).join('\n\n'), priority: 'normal', checklist: [], project: '', bucket: '', files: [file], createdAt: Date.now(), timeSpent: 0, timerStartedAt: null }, null);
     saveMany([auto.task, ...auto.created, ...auto.others]);
     updateDocEverywhere(d.id, mark);
     if (d.inbox || looseDocs.some(x => x.id === d.id)) saveLooseDocs(l => l.filter(x => x.id !== d.id));
     notifyAuto(auto);
     toast('Task created', title, { undo: true });
   };
+  const quoteToTask = (d, q) => commentToTask(d, { id: newId(), by: me.name || '', text: '', at: Date.now(), quote: q.text, ...(q.page ? { page: q.page } : {}) });
+  const linkDocToTask = (f, taskId) => { const m = stripMeta(f); delete m.inbox; delete m.source; attach(taskId, [m]); saveLooseDocs(l => l.filter(x => x.id !== f.id)); };
   // A file dropped on a document becomes its newest version.
   const dropVersion = async (target, info) => { const [m] = await uploadMany([info]); if (m) addVersion(target, m); };
   const docsDrop = useRef(null);
@@ -8363,7 +8594,7 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
         <DocumentsView onRefresh={() => scanFolders(true)} hasWatch={(settings.watchFolders || []).length > 0} docs={docs} tasks={all} focusId={docFocus} onFocused={() => setDocFocus(null)} dragOver={dragOver && !sheet.open && !addDocs.open} onAdd={fs => setAddDocs({ open: true, files: fs })} onDownload={downloadFile}
           onRemove={(file, taskId) => unlinkDoc(file, taskId)} onDelete={(f, dismiss) => { if (dismiss) { deleteDocEverywhere(stripMeta(f)); toast('Dismissed', f.name, { undo: true }); } else setDocDelete(f); }} onOpenTask={(id, isArchived) => { if (isArchived) setView('archive'); else openTask(id); }}
           onAttach={f => setAttachDoc(f)} onSetStatus={setDocStatus} onSeen={markDocSeen} onMerge={d => setMergeFor(d)} onAddVersion={addVersion} onUploadVersion={uploadVersion} onMakeCurrent={makeCurrent}
-          onSetTags={setDocTags} onComment={addDocComment} onDeleteComment={deleteDocComment} onCommentTask={commentToTask} onDropVersion={dropVersion} dropRef={docsDrop} meName={me.name || ''} />
+          onSetTags={setDocTags} onComment={addDocComment} onDeleteComment={deleteDocComment} onCommentTask={commentToTask} onQuoteTask={quoteToTask} onLinkTask={linkDocToTask} stages={stages} bucketNoun={(labels.bucket || 'bucket').toLowerCase()} onDropVersion={dropVersion} dropRef={docsDrop} meName={me.name || ''} />
       ) : (<>
       {showSummary && <TimeSummary tasks={all} onHide={() => setShowSummary(false)} />}
 

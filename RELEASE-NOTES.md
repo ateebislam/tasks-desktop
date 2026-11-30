@@ -1,3 +1,12 @@
+Highlight text in a document to comment on it or make a task, and keep the document list beside what you read.
+- Document list: with a document open, the list of documents stays on the left with the open one marked. Drag its right edge to make it wider or narrower; the width is kept on each PC.
+- Highlight to comment or create a task: select text in a document and a small bar offers Comment and Create task. The comment keeps the highlighted passage (and the page, in a PDF); click the passage in a comment to go back to it. A task made this way is linked to the document and carries the passage in its description.
+- This was not working in 0.22.0 because PDFs were shown by the built-in Windows viewer, which doesn't let the app see what you highlight. PDFs in Documents are now drawn by Taskit itself, with page and zoom controls at the bottom. Word, HTML and text files work too. Scanned PDFs with no real text can't be highlighted.
+- Link a task: opens as a dropdown right where you click instead of a window. Tasks are grouped by bucket, with the status on the right, and a search box on top. The same dropdown is used for Inbox files.
+- Long task names in that list and in the linked tasks are cut with "…" and show the full name when you point at them.
+- Supabase: no SQL changes. The highlighted passage and page travel on the comment, which already syncs.
+- Not yet tested on real Windows: highlighting in large PDFs, and dragging files from File Explorer (carried over from 0.22.0). Please check them after updating.
+
 A calmer home for your documents: one simple list, real file names, comments and tags.
 - Library: a sidebar with All documents, Inbox (with a count of new files), Views (In review, Not linked to a task, Added this week, Outdated) and your tags. A "Recently opened by you" row sits at the top; it is kept per PC. All documents opens as a simple list, and View switches to a grid.
 - Real names: every document shows its original file name. The 0.20.2 title clean-up is gone.
