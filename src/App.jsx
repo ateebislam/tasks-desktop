@@ -2517,8 +2517,9 @@ function useDocPreview(file) {
     (async () => {
       try {
         if (file.kind === 'pdf' || file.kind === 'image') {
-          url = URL.createObjectURL(await fileBlob(file));
-          if (!dead) setSt(file.kind === 'pdf' ? { pdf: url } : { img: url });
+          const blob = await fileBlob(file);
+          url = URL.createObjectURL(blob);
+          if (!dead) setSt(file.kind === 'pdf' ? { pdf: url, blob } : { img: url });
           return;
         }
         if (file.kind === 'html') { const t = await (await fileBlob(file)).text(); if (!dead) setSt({ html: t }); return; }
@@ -2585,7 +2586,7 @@ function PdfPage({ pdf, lib, n, size, width, root }) {
     </div>
   );
 }
-function PdfView({ url, title, goPage, onSelect }) {
+function PdfView({ url, blob, title, goPage, onSelect }) {
   const root = useRef(null);
   const [doc, setDoc] = useState(null), [bad, setBad] = useState(false);
   const [boxW, setBoxW] = useState(0), [zoom, setZoom] = useState(1), [cur, setCur] = useState(1);
@@ -2594,7 +2595,7 @@ function PdfView({ url, title, goPage, onSelect }) {
     (async () => {
       try {
         const lib = await loadPdfjs();
-        pdf = await lib.getDocument({ data: new Uint8Array(await (await fetch(url)).arrayBuffer()), isEvalSupported: false }).promise;
+        pdf = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise; // read from the blob: the app's security policy blocks fetch() of a blob: address (0.22.2)
         const sizes = [];
         for (let i = 1; i <= pdf.numPages; i++) {
           if (i <= 40) { const v = (await pdf.getPage(i)).getViewport({ scale: 1 }); sizes.push({ w: v.width, h: v.height }); }
@@ -2602,7 +2603,7 @@ function PdfView({ url, title, goPage, onSelect }) {
         }
         if (dead) { pdf.destroy(); return; }
         setDoc({ pdf, lib, sizes });
-      } catch (e) { if (!dead) setBad(true); }
+      } catch (e) { logWarn('Could not draw the PDF in the app', e); if (!dead) setBad(true); }
     })();
     return () => { dead = true; try { pdf && pdf.destroy(); } catch (e) {} };
   }, [url]);
@@ -2683,7 +2684,7 @@ function DocPreview({ file, className, find, findIdx = 0, onFindCount, onSelect,
         : !st || st.loading ? msg('Loading preview…')
         : st.error ? msg('Couldn’t show a preview of this file. Save a copy to open it in its own app.')
         : st.none ? msg('There’s no preview for this file type. Save a copy to open it in its own app.')
-        : st.pdf && onSelect ? <PdfView url={st.pdf} title={file.name} onSelect={onSelect} goPage={pdfPage ? { n: pdfPage, tick: fq + ':' + findIdx } : goPage} />
+        : st.pdf && onSelect ? <PdfView url={st.pdf} blob={st.blob} title={file.name} onSelect={onSelect} goPage={pdfPage ? { n: pdfPage, tick: fq + ':' + findIdx } : goPage} />
         : st.pdf ? <iframe key={pdfPage || 0} title={file.name} src={pdfPage ? `${st.pdf}#page=${pdfPage}` : st.pdf} className="h-full w-full bg-white" />
         : st.img ? <img src={st.img} alt={file.name} className="h-full w-full object-contain" />
         : st.html ? <iframe ref={frame} title={file.name} sandbox="allow-same-origin" srcDoc={st.html} onLoad={() => setFrameReady(n => n + 1)} className="h-full w-full bg-white" />
@@ -6457,7 +6458,7 @@ function WeeklyReportView({ ws, wsName, tasks, buckets, stages, labels, onOpenTa
    0.20.3: a release of fixes gets one short slide marked brief (no picture, just an icon and a line or two).
    Slides move on by themselves after 6 seconds while the bar at the top fills; holding the mouse down pauses. */
 const WHATS_NEW = [
-  { v: '0.22.1', title: 'Highlight it, comment on it', img: 'docs-highlight.webp',
+  { v: '0.22.2', title: 'Highlight it, comment on it', img: 'docs-highlight.webp',
     points: ['Highlight any text in a document to comment on it or turn it into a task. Your document list now stays on the left while you read, and Link a task opens as a small list right where you click.'] },
   { v: '0.22.0', title: 'A calmer home for your documents', img: 'docs-calm.webp',
     points: ['Your files now live in one simple list with their real names. Click a status dot to change it, leave comments that turn into tasks, and drop in a newer version to see what changed.'] },

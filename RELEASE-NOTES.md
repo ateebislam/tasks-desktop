@@ -1,3 +1,8 @@
+Fix: PDFs in Documents are now really drawn by Taskit, so highlighting text to comment or create a task works.
+- In 0.22.1 the installed app still showed PDFs in the built-in Windows viewer. Taskit's security settings stopped it from reading the PDF the way 0.22.1 tried to, so it quietly fell back to the old viewer. It now reads the file directly. If drawing a PDF ever fails again, the reason is written to the app's log.
+- The What's new page for highlighting is shown again with this version, since the feature only works from here.
+- Supabase: no SQL changes.
+
 Highlight text in a document to comment on it or make a task, and keep the document list beside what you read.
 - Document list: with a document open, the list of documents stays on the left with the open one marked. Drag its right edge to make it wider or narrower; the width is kept on each PC.
 - Highlight to comment or create a task: select text in a document and a small bar offers Comment and Create task. The comment keeps the highlighted passage (and the page, in a PDF); click the passage in a comment to go back to it. A task made this way is linked to the document and carries the passage in its description.
