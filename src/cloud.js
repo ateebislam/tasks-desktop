@@ -485,7 +485,7 @@ async function heldDeletes(name, changes) {
   return [];
 }
 // For the unit tests (src/cloud.test.js) only.
-export const _test = { get sessionStore() { return sessionStore; }, forgetOld, dropVanished, learnClock, clockOff, srv, split, applyRows, mergeFields, heldDeletes, diff, sstore, cache, unreadable, receive, setSt: v => { st = v; }, getSt: () => st, setClient: (c, ws) => { client = c; wsId = ws; } };
+export const _test = { get sessionStore() { return sessionStore; }, forgetOld, dropVanished, learnClock, clockOff, srv, split, applyRows, mergeFields, heldDeletes, diff, sstore, cache, unreadable, receive, setSt: v => { st = v; }, getSt: () => st, setClient: (c, ws) => { client = c; wsId = ws; }, setSignedIn: (u, ok) => { uid = u; caughtUp = ok; }, setLastCheck: t => { lastCheck = t; } };
 
 /* ---------- Taking in cloud changes ---------- */
 // Rows are taken in one at a time, in the order they arrive, so two batches never work from the same old copy.
@@ -886,7 +886,7 @@ async function loop() {
 // No connection, or Supabase can't be reached: just offline, which never locks the app.
 const isOffline = e => !navigator.onLine || /fetch|network|failed to|timeout/i.test(String(e && (e.message || e)));
 async function catchUp() {
-  try { await pull('normal'); caughtUp = true; loadMinVersion().catch(() => {}); kick(0); syncProfile().catch(() => {}); checkMember().catch(() => {}); forgetOld().catch(e => warn('Old sync notes not cleared', e)); }
+  try { await pull('normal'); caughtUp = true; lastCheck = Date.now(); loadMinVersion().catch(() => {}); kick(0); syncProfile().catch(() => {}); checkMember().catch(() => {}); forgetOld().catch(e => warn('Old sync notes not cleared', e)); }
   catch (e) { warn('Catch-up failed', e); setStatus({ phase: isOffline(e) ? 'offline' : 'error', error: String(e && (e.message || e)) }); retryMs = Math.min(60000, retryMs ? retryMs * 2 : 4000); setTimeout(catchUp, retryMs); }
 }
 function connect() {
@@ -1121,6 +1121,26 @@ async function makeClient() {
 const fail = e => setStatus({ phase: isOffline(e) ? 'offline' : 'error', error: String(e && (e.message || e)) });
 async function dropSession() { const was = uid; uid = null; wsId = null; try { if (was) await client.auth.signOut(); } catch (e) {} }
 
+/* ---------- Sync again when you come back (R-19, 0.22.3) ----------
+   Live sync can miss changes while the PC sleeps or Taskit sits in the background. Whenever a Taskit window
+   gets focus again, the cloud is checked for changes, unless it was checked under a minute ago. */
+const LOOK_GAP = 60000;
+let lastCheck = 0, lookBusy = false;
+// True when a focus should check the cloud now: nothing else is checking, and the last check (a catch-up,
+// or a finished sync) is a minute old or more.
+export function shouldLookAgain({ now, lastCheck: c = 0, lastSync = 0, busy = false }) {
+  if (busy) return false;
+  const last = Math.max(c || 0, lastSync || 0);
+  return !last || now - last >= LOOK_GAP || now < last;
+}
+export function cloudLookAgain() {
+  if (!uid || !st || !st.ready || frozen || outdated || !caughtUp) return false;
+  if (!shouldLookAgain({ now: Date.now(), lastCheck, lastSync: st.lastSync, busy: lookBusy || loopBusy })) return false;
+  lookBusy = true; lastCheck = Date.now(); retryMs = 0;
+  catchUp().finally(() => { lookBusy = false; });
+  return true;
+}
+
 // Runs once in the main window at launch.
 export async function cloudStart() {
   if (started) return;
@@ -1135,13 +1155,12 @@ export async function cloudStart() {
   listen('tasks-data', e => { const p = e.payload; if (p && p.from !== 'main' && p.from !== 'cloud') cloudNote(storeFor('data', p.ws || 'product'), p.data); }).catch(() => {});
   listen('tasks-arch', e => { const p = e.payload; if (p && p.from !== 'main' && p.from !== 'cloud') cloudNote(storeFor('archive', p.ws || 'product'), { version: 1, ...p.data }); }).catch(() => {});
   window.addEventListener('online', () => { if (uid && st.ready) { retryMs = 0; catchUp(); } });
-  // Coming back to the window after a while (a laptop waking from sleep, or Tasks reopened from the tray
-  // or menu bar) checks the cloud straight away instead of waiting for the live connection to recover (0.21.1).
-  let lastLook = Date.now();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || !uid || !st.ready || frozen || Date.now() - lastLook < 60000) return;
-    lastLook = Date.now(); catchUp();
-  });
+  // Coming back to Taskit (a laptop waking from sleep, Taskit reopened from the tray or menu bar, or just
+  // clicking back into a window that sat behind others) checks the cloud straight away (0.21.1, R-19 0.22.3).
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') cloudLookAgain(); });
+  window.addEventListener('focus', () => cloudLookAgain());
+  // Task windows and quick capture say when they get focus; the main window does the checking.
+  listen('taskit-focus', () => cloudLookAgain()).catch(() => {});
   if (!st.url) return;
   try {
     await makeClient();

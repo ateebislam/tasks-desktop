@@ -16,7 +16,7 @@ import { isPermissionGranted, requestPermission, sendNotification } from '@tauri
 import { readTheme, setTheme, toggleTheme } from './theme.js';
 import { Toaster, toast as sonner } from './components/ui/sonner.jsx';
 import { DEVICE_ID, cloudNote, cloudLive, cloudStart, onCloudStatus, onCloudNotice, cloudConfigure, cloudSignIn, cloudSignOut, cloudForget, cloudFirstSync, cloudSyncNow, cloudFlush, cloudEnsureDoc, cloudDeleteDoc, cloudProfileLive, cloudProfileNote,
-  cloudSignInGoogle, cloudMe, onCloudTeam, cloudPause, cloudResume, cloudForgetSyncState, cloudCanRecover, cloudRecoverStore, cloudReadStore, cloudEditStore, cloudInvite, cloudUpdateInvite, cloudCancelInvite, cloudUpdateMember, cloudRemoveMember, cloudClaim, cloudSetLogger, cloudTeam as cloudTeamNow, cloudStatus, cloudRetry, APP_VERSION } from './cloud.js';
+  cloudSignInGoogle, cloudMe, onCloudTeam, cloudPause, cloudResume, cloudForgetSyncState, cloudCanRecover, cloudRecoverStore, cloudReadStore, cloudEditStore, cloudInvite, cloudUpdateInvite, cloudCancelInvite, cloudUpdateMember, cloudRemoveMember, cloudClaim, cloudSetLogger, cloudTeam as cloudTeamNow, cloudStatus, cloudRetry, cloudLookAgain, APP_VERSION } from './cloud.js';
 import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET } from './cloud-config.js';
 const cn = (...a) => a.filter(Boolean).join(' ');
 // On a Mac (0.21.1): shortcuts use Cmd where Windows uses Ctrl, so the hints say ⌘ there.
@@ -1061,6 +1061,8 @@ let beforeQuit = async () => {};
    Whenever one saves, it tells the others, which take over the new data. */
 const WINDOW_LABEL = (() => { try { return getCurrentWindow().label; } catch (e) { return 'main'; } })();
 // A backup is being restored in the main window (0.20.3): task windows stop saving and close.
+// Any other Taskit window getting focus tells the main window, which checks the cloud for changes (R-19).
+if (WINDOW_LABEL !== 'main') window.addEventListener('focus', () => { emit('taskit-focus', { from: WINDOW_LABEL }).catch(() => {}); });
 if (WINDOW_LABEL.startsWith('task-')) listen('tasks-restoring', () => { savesFrozen = true; getCurrentWindow().close().catch(() => {}); }).catch(() => {});
 // Column names can be changed per workspace. Marketing starts with names that suit its work.
 const LABEL_KEYS = ['task', 'status', 'bucket', 'platform', 'assignee', 'deadline', 'priority', 'time'];
@@ -4764,7 +4766,245 @@ function PlatformsDialog({ open, onClose, list, tasks, noun, onRename, onCreate,
 
 // Home is a command center: one box to find a task, bucket or document, start a timer, or capture
 // something to the Inbox. It stays a plain search bar until you type. Three tiles sit underneath.
-function HomeView({ tasks, archived, buckets, docs, onOpenTask, onToggle, onCapture, onGo, onOpenBucket, onOpenDoc }) {
+/* =========================================================
+   Role-based Home (0.22.3)
+   ========================================================= */
+/* The Home greeting: one short line for the person's job role and the time of day.
+   Morning 5 to 12, afternoon 12 to 17, evening 17 to 22, late night after that. One line a day, so it doesn't
+   change every time Home opens. */
+const GREETINGS = {
+  Management: {
+    morning: ['Morning, {name}', 'Coffee first, {name}', 'Rise and plan, {name}', 'Good morning, {name}'],
+    afternoon: ['Afternoon, {name}', 'Halfway there, {name}', 'Good afternoon, {name}'],
+    evening: ['Evening, {name}', 'Almost done, {name}', 'Good evening, {name}'],
+    late: ['Up late, {name}?', 'Midnight planning, {name}?'],
+  },
+  Design: {
+    morning: ['Fresh pixels, {name}', 'Morning, {name}'],
+    afternoon: ['Pixel time, {name}', 'Afternoon, {name}'],
+    evening: ['Last round of feedback, {name}?', 'Evening, {name}'],
+    late: ['Still nudging pixels, {name}?'],
+  },
+  Development: {
+    morning: ['Green builds today, {name}', 'Morning, {name}'],
+    afternoon: ['Ship something, {name}', 'Afternoon, {name}'],
+    evening: ['Commit, push, go home, {name}', 'Evening, {name}'],
+    late: ['Still coding, {name}?'],
+  },
+  QA: {
+    morning: ['Let’s break things, {name}', 'Bug hunting, {name}?'],
+    afternoon: ['Any brave bugs today, {name}?'],
+    evening: ['Last test run, {name}?'],
+    late: ['The bugs can wait, {name}'],
+  },
+  Marketing: {
+    morning: ['Big news today, {name}?', 'Morning, {name}'],
+    afternoon: ['Headline time, {name}'],
+    evening: ['Schedule it and go, {name}'],
+    late: ['Let it trend overnight, {name}'],
+  },
+};
+const FRIDAY_GREETINGS = ['Happy Friday, {name}', 'Friday at last, {name}'];
+const daySlot = h => (h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 17 ? 'afternoon' : h >= 17 && h < 22 ? 'evening' : 'late');
+// The role's group from Roles & teams (Design, Development, Marketing, Management). QA has lines of its own.
+function roleGroup(role, roles) {
+  if (!role) return '';
+  const r = (roles || DEFAULT_ROLES).find(x => x.id === role || norm(x.name) === norm(role));
+  const name = norm(r ? r.name : role);
+  if (name === 'qa' || name.startsWith('qa ') || name.includes('quality')) return 'QA';
+  if (r && r.group) return r.group;
+  if (/manager|owner|lead|head/.test(name)) return 'Management';
+  if (/design/.test(name)) return 'Design';
+  if (/develop|engineer|wordpress/.test(name)) return 'Development';
+  if (/market|seo|content/.test(name)) return 'Marketing';
+  return '';
+}
+function greetingFor(name, group, now = new Date()) {
+  const first = (name || '').trim().split(/\s+/)[0] || '';
+  const slot = daySlot(now.getHours());
+  const day = Math.floor((now - new Date(now.getFullYear(), 0, 0)) / 864e5);
+  let lines = (GREETINGS[group] || GREETINGS.Management)[slot];
+  if (now.getDay() === 5 && slot !== 'late' && day % 2 === 0) lines = FRIDAY_GREETINGS;
+  const line = lines[day % lines.length];
+  return first ? line.replace('{name}', first) : line.replace(/,? \{name\}/, '');
+}
+
+/* How a bucket in progress is doing: tasks done against time used, scope added after the start, and health.
+   Late: past its end with open tasks. At risk: time used runs 15 points ahead of tasks done, or tasks are blocked. */
+const HEALTH = {
+  late: { label: 'Late', dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400' },
+  risk: { label: 'At risk', dot: 'bg-amber-500', text: 'text-muted-foreground' },
+  ok: { label: 'On track', dot: 'bg-muted-foreground/40', text: 'text-muted-foreground' },
+};
+const REASON_SHADES = ['bg-foreground/80', 'bg-foreground/45', 'bg-foreground/25', 'bg-foreground/15', 'bg-foreground/10'];
+function bucketsInProgress(buckets, tasks, keep = () => true) {
+  const todayISO = toISO(new Date());
+  return buckets.filter(b => !String(b.id).startsWith('auto-') && bucketStatus(b) !== 'done'
+      && (b.start ? b.start <= todayISO : bucketStatus(b) !== BUCKET_STATUSES[0].id))
+    .map(b => {
+      const sc = bucketScope(b, tasks) || { added: [], reasons: [], late: false, slip: 0 };
+      const ts = tasks.filter(t => !t.inbox && norm(t.bucket) === norm(b.name) && keep(t));
+      const done = ts.filter(t => t.status === 'done').length, blocked = ts.filter(t => t.status === 'blocked').length;
+      const added = sc.added.filter(keep);
+      const reasons = [...ADD_REASONS, NO_REASON].map(r => ({ ...r, n: added.filter(t => reasonOf(t).id === r.id).length })).filter(r => r.n);
+      let used = null;
+      if (b.start && b.end && b.end > b.start) used = Math.max(0, Math.min(100, Math.round((Date.now() - +fromISO(b.start)) / (+fromISO(b.end) + 864e5 - +fromISO(b.start)) * 100)));
+      const pct = ts.length ? Math.round(done / ts.length * 100) : 0;
+      const late = !!b.end && b.end < todayISO && ts.length > done;
+      const health = late ? 'late' : (used != null && used - pct >= 15) || blocked ? 'risk' : 'ok';
+      return { b, ts, done, total: ts.length, blocked, pct, used, added, reasons, slip: sc.slip || 0, health };
+    })
+    .filter(x => x.total > 0)
+    .sort((x, y) => ['late', 'risk', 'ok'].indexOf(x.health) - ['late', 'risk', 'ok'].indexOf(y.health) || (x.b.end || '9').localeCompare(y.b.end || '9'));
+}
+const HealthLabel = ({ h }) => (
+  <span className={cn('inline-flex items-center gap-2 whitespace-nowrap text-[13px]', HEALTH[h].text)}><span className={cn('size-1.5 shrink-0 rounded-full', HEALTH[h].dot)} />{HEALTH[h].label}</span>
+);
+// Tasks done as a bar, with a tick where the time used so far sits.
+const DoneBar = ({ pct, used }) => (
+  <div className="relative h-1 rounded-full bg-foreground/10" title={used != null ? `${pct}% done, ${used}% of the time used` : `${pct}% done`}>
+    <div className="h-1 rounded-full bg-foreground/60" style={{ width: `${pct}%` }} />
+    {used != null && <span aria-hidden="true" className="absolute -top-1 h-3 w-[1.5px] rounded-full bg-muted-foreground" style={{ left: `${used}%` }} />}
+  </div>
+);
+const ScopeBar = ({ reasons }) => !reasons.length ? <div className="h-1 rounded-full bg-foreground/5" /> : (
+  <div className="flex h-1 gap-0.5">{reasons.map((r, i) => <div key={r.id} className={cn('rounded-[1px]', REASON_SHADES[i])} style={{ flex: r.n }} />)}</div>
+);
+const REASON_PLURAL = { bug: 'bugs', change: 'change requests', missed: 'missed requirements', other: 'other', none: 'with no reason' };
+const scopeText = x => x.added.length ? `+${x.added.length} · ${x.reasons.map(r => `${r.n} ${r.id === 'none' ? 'with no reason' : r.n === 1 ? r.short : REASON_PLURAL[r.id]}`).join(', ')}` : 'Nothing added';
+const endText = b => !b.end ? 'No end date' : `${b.end < toISO(new Date()) ? 'Ended' : 'Ends'} ${shortDate(b.end)}`;
+
+/* Buckets in progress on Home, for the Product Owner and Project Manager: just done and health. */
+function HomeBuckets({ buckets, tasks, noun, onOpenBucket, onOverview }) {
+  const list = bucketsInProgress(buckets, tasks);
+  return (
+    <section className="grid gap-2.5" aria-label={`${plural(noun)} in progress`}>
+      <div className="flex items-baseline gap-2">
+        <h2 className="text-[13px] font-medium text-muted-foreground">{plural(noun)} in progress</h2>
+        <span className="tnum text-[13px] text-muted-foreground/70">{list.length}</span>
+        <button type="button" onClick={onOverview} className="ml-auto rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open overview</button>
+      </div>
+      {list.length ? (
+        <div>
+          {list.map(x => (
+            <button key={x.b.id} type="button" onClick={() => onOpenBucket(x.b.name)}
+              className="grid w-full grid-cols-[minmax(0,1.4fr)_minmax(0,1.2fr)_96px] items-center gap-7 border-b py-3.5 text-left last:border-b-0 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span className="min-w-0 truncate text-sm">{x.b.name}</span>
+              <span className="grid gap-1.5"><DoneBar pct={x.pct} used={x.used} /><span className="tnum text-xs text-muted-foreground">{x.pct}% done</span></span>
+              <HealthLabel h={x.health} />
+            </button>
+          ))}
+        </div>
+      ) : <p className="py-3 text-sm text-muted-foreground">No {plural(noun).toLowerCase()} in progress right now.</p>}
+    </section>
+  );
+}
+
+/* The overview behind "Open overview": a second sidebar (everything, buckets, people, teams) and two quiet tables. */
+function OverviewView({ buckets, tasks, members, teams, roles, noun, onOpenBucket }) {
+  const [place, setPlace] = useState('all');
+  const [shut, setShutState] = useState({});
+  const setShut = id => setShutState(s => ({ ...s, [id]: !s[id] }));
+  const open = tasks.filter(t => !t.inbox && t.status !== 'done');
+  const memberOf = t => memberFor(t.assignee, members);
+  const kind = place.split(':')[0], val = place.slice(kind.length + 1);
+  const keep = kind === 'p' ? t => { const m = memberOf(t); return !!m && m.id === val; }
+    : kind === 't' ? t => (t.teams || []).includes(val)
+    : kind === 'b' ? t => norm(t.bucket) === val : () => true;
+  const all = bucketsInProgress(buckets, tasks);
+  const list = bucketsInProgress(buckets, tasks, keep).filter(x => kind !== 'b' || norm(x.b.name) === val);
+  const scoped = open.filter(keep);
+  const teamRows = (kind === 't' ? teams.filter(x => x.id === val) : teams).map(tm => {
+    const ts = scoped.filter(t => (t.teams || []).includes(tm.id));
+    const people = members.filter(m => (m.teams || []).includes(tm.id)).length;
+    const todo = ts.filter(t => t.status === 'todo').length, blocked = ts.filter(t => t.status === 'blocked').length;
+    return { tm, open: ts.length, todo, doing: ts.length - todo - blocked, blocked, people };
+  }).filter(r => r.open || (kind !== 'p' && r.people));
+  const maxOpen = Math.max(1, ...teamRows.map(r => r.open));
+  const mem = kind === 'p' && members.find(m => m.id === val), tm = kind === 't' && teams.find(x => x.id === val);
+  const bk = kind === 'b' && all.find(x => norm(x.b.name) === val);
+  const title = mem ? mem.name : tm ? tm.name : bk ? bk.b.name : 'Overview';
+  const sub = mem ? [roleName(mem.role, roles), teamNames(mem.teams, teams).join(', ')].filter(Boolean).join(' · ')
+    : tm ? `${members.filter(m => (m.teams || []).includes(tm.id)).length} people` : bk ? `${BS[bucketStatus(bk.b)].label} · ${endText(bk.b)}` : new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  const item = (id, label, icon, count) => (
+    <button key={id} type="button" onClick={() => setPlace(id)} aria-current={place === id ? 'page' : undefined}
+      className={cn('flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-[13px]', place === id ? 'text-foreground ui-fill' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground')}>
+      {icon}<span className="min-w-0 flex-1 truncate">{label}</span><span className="tnum font-mono text-[11px]">{count}</span>
+    </button>
+  );
+  const fold = (id, label, n) => (
+    <button type="button" onClick={() => setShut(id)} aria-expanded={!shut[id]} className="mt-3 flex h-7 w-full items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+      <I.down className={cn('size-3 transition-transform', dimIcon, shut[id] && '-rotate-90')} />{label}<span className="ml-auto tnum font-mono text-[11px]">{n}</span>
+    </button>
+  );
+  const people = members.slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  const cols = 'grid-cols-[minmax(0,1.5fr)_minmax(0,1.3fr)_minmax(0,1.6fr)_100px_96px]';
+  const tcols = 'grid-cols-[100px_minmax(0,1fr)_64px_84px_64px_120px]';
+  const th = (c, xs) => <div className={cn('grid gap-6 border-b pb-2.5 text-xs text-muted-foreground/80', c)}>{xs.map(x => <span key={x}>{x}</span>)}</div>;
+  return (
+    <div className="flex items-start gap-7 pt-2">
+      <nav aria-label="Overview filters" className="sticky top-0 hidden w-44 shrink-0 flex-col md:flex lg:w-52">
+        {item('all', 'Everything', <I.home className={cn('size-4', dimIcon)} />, open.length)}
+        {fold('b', plural(noun), all.length)}
+        {!shut.b && all.map(x => item('b:' + norm(x.b.name), x.b.name, <span className={cn('mx-[5px] size-1.5 shrink-0 rounded-full', HEALTH[x.health].dot)} />, x.total - x.done))}
+        {!shut.b && !all.length && <div className="px-2 py-1 text-xs text-muted-foreground/70">Nothing in progress.</div>}
+        {members.length > 0 && fold('p', 'People', people.length)}
+        {members.length > 0 && !shut.p && people.map(m => item('p:' + m.id, m.name, <Avatar name={m.name} picture={m.photo} className="size-[18px] [&>span]:text-[8px]" />, open.filter(t => { const x = memberOf(t); return x && x.id === m.id; }).length))}
+        {members.length > 0 && fold('t', 'Teams', teams.length)}
+        {members.length > 0 && !shut.t && teams.map(x => item('t:' + x.id, x.name, <span className={cn('w-4 text-center text-sm leading-none', dimIcon)}>#</span>, open.filter(t => (t.teams || []).includes(x.id)).length))}
+      </nav>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h1 className="text-[26px] font-semibold tracking-tight">{title}</h1>
+          <span className="text-[15px] text-muted-foreground">{sub}</span>
+          {place !== 'all' && <button type="button" onClick={() => setPlace('all')} className="text-[13px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground">Show everything</button>}
+        </div>
+        <section className="mt-8 grid gap-3">
+          <div className="flex items-baseline gap-2"><h2 className="text-[13px] font-medium text-muted-foreground">{plural(noun)} in progress</h2><span className="tnum text-[13px] text-muted-foreground/70">{list.length}</span>
+            <span className="ml-auto text-xs text-muted-foreground/70">{kind === 'p' ? `Only ${mem ? mem.name.split(' ')[0] : 'their'}’s tasks · ` : kind === 't' ? `Only ${tm ? tm.name : 'this team'}’s tasks · ` : ''}Line: done · Tick: time used</span></div>
+          {list.length ? (
+            <div>
+              {th(cols, [noun, 'Progress', 'Why scope grew', 'End', 'Health'])}
+              {list.map(x => (
+                <div key={x.b.id} className={cn('grid items-center gap-6 border-b py-3.5', cols)}>
+                  <div className="grid min-w-0 gap-0.5"><button type="button" onClick={() => onOpenBucket(x.b.name)} className="min-w-0 truncate text-left text-sm hover:underline">{x.b.name}</button><span className="truncate text-xs text-muted-foreground">{BS[bucketStatus(x.b)].label}</span></div>
+                  <div className="grid gap-2"><DoneBar pct={x.pct} used={x.used} /><span className="tnum truncate text-xs text-muted-foreground">{x.done} of {x.total} done{x.used != null ? ` · ${x.used}% of time used` : ''}</span></div>
+                  <div className="grid gap-2"><ScopeBar reasons={x.reasons} /><span className="truncate text-xs text-muted-foreground">{scopeText(x)}</span></div>
+                  <span className="tnum truncate text-[13px] text-muted-foreground">{endText(x.b)}</span>
+                  <HealthLabel h={x.health} />
+                </div>
+              ))}
+            </div>
+          ) : <p className="border-t py-4 text-sm text-muted-foreground">Nothing in progress here.</p>}
+        </section>
+        {members.length > 0 && (
+          <section className="mt-10 grid gap-3">
+            <div className="flex items-baseline gap-2"><h2 className="text-[13px] font-medium text-muted-foreground">Teams</h2><span className="tnum text-[13px] text-muted-foreground/70">{teamRows.length}</span>
+              <span className="ml-auto flex gap-3 text-xs text-muted-foreground/70">{[['To do', 'bg-foreground/25'], ['In progress', 'bg-foreground/55'], ['Blocked', 'bg-red-500']].map(([l, c]) => <span key={l} className="inline-flex items-center gap-1.5"><span className={cn('size-2 rounded-[2px]', c)} />{l}</span>)}</span></div>
+            <div>
+              {th(tcols, ['Team', 'Open tasks', 'To do', 'In progress', 'Blocked', 'Per person'])}
+              {teamRows.map(r => {
+                const per = r.people ? r.open / r.people : null;
+                return (
+                  <button key={r.tm.id} type="button" onClick={() => setPlace('t:' + r.tm.id)} className={cn('grid w-full items-center gap-6 border-b py-3 text-left text-[13px] hover:bg-muted/30', tcols)}>
+                    <span className="truncate">{r.tm.name}</span>
+                    <span className="flex h-1 gap-0.5">{[[r.todo, 'bg-foreground/25'], [r.doing, 'bg-foreground/55'], [r.blocked, 'bg-red-500']].filter(([v]) => v).map(([v, c], i) => <span key={i} className={cn('rounded-[1px]', c)} style={{ width: `${v / maxOpen * 100}%` }} />)}</span>
+                    <span className="tnum text-muted-foreground">{r.todo}</span>
+                    <span className="tnum text-muted-foreground">{r.doing}</span>
+                    <span className={cn('tnum', r.blocked ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground/60')}>{r.blocked}</span>
+                    <span className="flex items-baseline gap-2"><span className={cn('tnum', per != null && per >= 5 ? 'text-foreground' : 'text-muted-foreground')}>{per != null ? per.toFixed(1) : '–'}</span><span className="text-xs text-muted-foreground/60">{r.people} {r.people === 1 ? 'person' : 'people'}</span></span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HomeView({ tasks, archived, buckets, docs, onOpenTask, onToggle, onCapture, onGo, onOpenBucket, onOpenDoc, greeting = 'What next?', manager = false, noun = 'Bucket', onOverview = () => {} }) {
   const [q, setQ] = useState('');
   const [hi, setHi] = useState(0);
   const inRef = useRef(null);
@@ -4832,15 +5072,11 @@ function HomeView({ tasks, archived, buckets, docs, onOpenTask, onToggle, onCapt
   );
   let lastGroup = '';
   return (
-    <div className="mx-auto grid w-full max-w-[760px] gap-6 pt-6 sm:pt-12">
+    <div className="mx-auto grid w-full max-w-[760px] gap-6 pt-10 sm:pt-24">
+      {/* 0.22.3: the date alone, and a greeting for the person's role and the time of day (the counts live in the tiles). */}
       <div className="grid gap-2 text-center">
-        <p className="text-sm text-muted-foreground">
-          {new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
-          {' · '}{dueToday} due today
-          {overdue.length > 0 && <> · <span className="font-medium text-amber-600 dark:text-amber-400">{overdue.length} overdue</span></>}
-          {' · '}{inbox.length ? <span className="font-medium text-blue-600 dark:text-blue-400">{inbox.length} in Inbox</span> : 'Inbox clear'}
-        </p>
-        <h1 className="text-3xl font-semibold tracking-tight">What next?</h1>
+        <p className="text-sm text-muted-foreground">{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+        <h1 className="text-balance text-3xl font-semibold tracking-tight">{greeting}</h1>
       </div>
 
       <div className="overflow-hidden rounded-2xl border transition-shadow focus-within:ring-2 focus-within:ring-blue-500/40 ui-card">
@@ -4883,6 +5119,7 @@ function HomeView({ tasks, archived, buckets, docs, onOpenTask, onToggle, onCapt
         )}
       </div>
 
+      {manager ? <div className="mt-10"><HomeBuckets buckets={buckets} tasks={tasks} noun={noun} onOpenBucket={onOpenBucket} onOverview={onOverview} /></div> : (
       <div className="grid gap-3 sm:grid-cols-3">
         {overdue.length
           ? tile(() => onOpenTask(overdue[0].id), `Overdue${overdue.length > 1 ? ` · ${overdue.length}` : ''}`, 'text-amber-600 dark:text-amber-400', overdue[0].title || 'Untitled', [overdue[0].bucket || overdue[0].project, due(overdue[0]).text].filter(Boolean).join(' · '))
@@ -4891,6 +5128,7 @@ function HomeView({ tasks, archived, buckets, docs, onOpenTask, onToggle, onCapt
           inbox.length ? `Latest ${fmtDay(inbox[0].createdAt)}, ${new Date(inbox[0].createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Quick captures land here')}
         {tile(() => onGo('time'), 'Today', 'text-emerald-600 dark:text-emerald-400', `${fmtShort(todayMs)} tracked`, running ? (runs.length > 1 ? `Now: ${runs.length} timers · ${runs.map(t => t.title || 'Untitled').join(', ')}` : `Now: ${running.title || 'Untitled'}`) : 'No timer running')}
       </div>
+      )}
     </div>
   );
 }
@@ -6458,6 +6696,8 @@ function WeeklyReportView({ ws, wsName, tasks, buckets, stages, labels, onOpenTa
    0.20.3: a release of fixes gets one short slide marked brief (no picture, just an icon and a line or two).
    Slides move on by themselves after 6 seconds while the bar at the top fills; holding the mouse down pauses. */
 const WHATS_NEW = [
+  { v: '0.22.3', title: 'A Home that knows your role', img: 'role-home.webp',
+    points: ['Home now greets you by your role, and managers see how every bucket is doing at a glance.'] },
   { v: '0.22.2', title: 'Highlight it, comment on it', img: 'docs-highlight.webp',
     points: ['Highlight any text in a document to comment on it or turn it into a task. Your document list now stays on the left while you read, and Link a task opens as a small list right where you click.'] },
   { v: '0.22.0', title: 'A calmer home for your documents', img: 'docs-calm.webp',
@@ -7334,6 +7574,11 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
     return list.sort((a, b) => a.name.localeCompare(b.name));
   }, [storedBuckets, all]);
   const bucketNames = useMemo(() => bucketList.map(b => b.name), [bucketList]);
+  // Role-based Home (0.22.3): the Product Owner and Project Manager (Management roles) see the buckets in progress
+  // and an overview; everyone gets a greeting for their role and the time of day.
+  const myRoleGroup = roleGroup(team.on ? team.me && team.me.role : me && me.role, rolesList);
+  const isManager = myRoleGroup === 'Management';
+  const homeGreeting = greetingFor((team.on && team.me && team.me.name) || (me && me.name), myRoleGroup);
   const bucketInfo = useMemo(() => {
     const m = {};
     bucketList.forEach(b => { m[norm(b.name)] = { name: b.name, description: b.description || '', status: bucketStatus(b), open: 0 }; });
@@ -8344,6 +8589,7 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
     ...runs.map(t => ({ id: 'a-pause-' + t.id, group: 'Actions', label: `Pause timer: ${t.title || 'Untitled'}`, icon: <I.pause />, run: () => toggleTimer(t.id) })),
     ...(runs.length > 1 ? [{ id: 'a-pause-all', group: 'Actions', label: `Pause all ${runs.length} timers`, icon: <I.pause />, run: pauseAll }] : []),
     { id: 'v-home', group: 'Actions', label: 'Go to Home', icon: <I.home />, run: () => { setView('home'); } },
+    ...(isManager ? [{ id: 'v-overview', group: 'Actions', label: 'Go to Overview', keywords: 'buckets teams progress late scope', icon: <I.chart />, run: () => { setView('overview'); } }] : []),
     { id: 'v-tasks', group: 'Actions', label: 'Go to Tasks', icon: <I.listCheck />, run: () => { setView('tasks'); } },
     { id: 'v-buckets', group: 'Actions', label: `Go to ${plural(labels.bucket)}`, icon: <I.layers />, run: () => { setView('projects'); } },
     { id: 'v-docs', group: 'Actions', label: 'Go to Documents', icon: <I.file />, run: () => { setView('docs'); } },
@@ -8371,8 +8617,8 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
     ...bucketList.map(b => ({ id: 'b-' + b.name, group: 'Buckets', groupLabel: plural(labels.bucket), label: b.name, icon: <I.layers />, run: () => openBucket(b.name) })),
     ...docs.map(d => ({ id: 'd-' + d.id, group: 'Documents', label: d.name, hint: d.links.length ? d.links.map(l => l.task.title).filter(Boolean).slice(0, 2).join(', ') : 'Not linked', icon: <I.file />, run: () => { setView('docs'); setDocFocus(d.id); } })),
   ];
-  const pageName = { home: 'Home', tasks: filter === 'inbox' && !query ? 'Inbox' : 'Tasks', projects: plural(labels.bucket), docs: 'Documents', time: 'Timesheet', report: 'Weekly report', archive: 'Archive', trash: 'Trash' }[view] || '';
-  const primary = view === 'tasks' || view === 'home' ? { label: 'Create task', run: () => createTask() }
+  const pageName = { home: 'Home', overview: 'Overview', tasks: filter === 'inbox' && !query ? 'Inbox' : 'Tasks', projects: plural(labels.bucket), docs: 'Documents', time: 'Timesheet', report: 'Weekly report', archive: 'Archive', trash: 'Trash' }[view] || '';
+  const primary = view === 'tasks' || view === 'home' || view === 'overview' ? { label: 'Create task', run: () => createTask() }
     : view === 'projects' ? { label: `Create ${labels.bucket.toLowerCase()}`, run: () => setBucketEdit({ bucket: null }) }
     : view === 'docs' ? { label: 'Add documents', run: () => setAddDocs({ open: true, files: [] }) }
     : view === 'time' ? { label: 'Add time', run: () => setAddTime({}) } : null;
@@ -8435,7 +8681,7 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
           </button>
         </div>
         {[
-          { id: 'home', label: 'Home', icon: I.home, on: view === 'home', go: () => setView('home') },
+          { id: 'home', label: 'Home', icon: I.home, on: view === 'home' || view === 'overview', go: () => setView('home') },
           { id: 'inbox', label: 'Inbox', icon: I.inbox, badge: inboxCount, badgeTitle: `${inboxCount} quick ${inboxCount === 1 ? 'capture' : 'captures'} to sort`, on: view === 'tasks' && filter === 'inbox' && !query, go: () => { setView('tasks'); setFilter('inbox'); setQuery(''); } },
           { id: 'tasks', label: 'Tasks', icon: I.listCheck, on: view === 'tasks' && (filter !== 'inbox' || !!query), go: () => { setView('tasks'); if (filter === 'inbox') setFilter('open'); } },
           { id: 'projects', label: plural(labels.bucket), icon: I.layers, on: view === 'projects', go: () => setView('projects') },
@@ -8484,7 +8730,7 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
             className={cn('rounded-sm text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline', dueFilter === 'week' && 'font-medium text-foreground underline')}>{overview.week} due this week</button>}
               </PageTitle>
             )}
-            {(view === 'home' || view === 'archive' || view === 'trash') && <PageTitle title={pageName} />}
+            {(view === 'archive' || view === 'trash') && <PageTitle title={pageName} />}
           </div>
           <div className="flex min-w-0 items-center gap-2">
           {/* Running timers live in the top bar (0.19.13). The old sidebar circle was too small for long times like 134h05. */}
@@ -8512,7 +8758,7 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
                 ]} />
             );
           })()}
-          {searchOpen || query ? (
+          {view === 'home' && !query ? null : searchOpen || query ? (
             <div className="relative w-56">
               <I.search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input ref={searchRef} autoFocus value={query} onChange={e => { setQuery(e.target.value); if (view !== 'tasks') setView('tasks'); }} placeholder="Search all tasks" aria-label="Search all tasks"
@@ -8559,7 +8805,11 @@ function App({ prof, standaloneId, ws = 'product', workspaces = [], onSwitchWork
       ) : view === 'home' ? (
         <HomeView tasks={all} archived={Object.values(archived)} buckets={bucketList} docs={docs} onOpenTask={id => openTask(id)} onToggle={toggleTimer}
           onCapture={title => captureRef.current(title)} onGo={(v, f) => { setView(v); if (f) { setFilter(f); setQuery(''); } }}
-          onOpenBucket={n => { setBucketFocus(n); setView('projects'); }} onOpenDoc={id => { setView('docs'); setDocFocus(id); }} />
+          onOpenBucket={n => { setBucketFocus(n); setView('projects'); }} onOpenDoc={id => { setView('docs'); setDocFocus(id); }}
+          greeting={homeGreeting} manager={isManager} noun={labels.bucket} onOverview={() => setView('overview')} />
+      ) : view === 'overview' ? (
+        <OverviewView buckets={bucketList} tasks={scopeTasks} members={team.on ? team.members : []} teams={teamsList} roles={rolesList} noun={labels.bucket}
+          onOpenBucket={n => { setBucketFocus(n); setView('projects'); }} />
       ) : view === 'report' ? (
         <WeeklyReportView ws={ws} wsName={wsName} tasks={[...all, ...Object.values(archived)]} buckets={bucketList} stages={stages} labels={labels}
           onOpenTask={id => openTask(id)} onOpenBucket={n => { setBucketFocus(n); setView('projects'); }} />
@@ -10365,10 +10615,14 @@ function MainRoot() {
   useEffect(() => {
     if (WINDOW_LABEL !== 'main') return;
     cloudStart();
-    return onCloudNotice(n => {
+    // Switching back to Taskit checks the cloud again, unless it was checked under a minute ago (R-19).
+    let unFocus = null;
+    try { getCurrentWindow().onFocusChanged(({ payload }) => { if (payload) cloudLookAgain(); }).then(f => { unFocus = f; }).catch(() => {}); } catch (e) {}
+    const unNotice = onCloudNotice(n => {
       if (n.kind === 'conflict') queueNote({ kind: 'conflict', taskTitle: n.title, kept: n.kept });
       else toast(n.title, n.detail);
     });
+    return () => { unNotice(); try { unFocus && unFocus(); } catch (e) {} };
   }, []);
   const [openOnLoad, setOpenOnLoad] = useState(null);
   // First run in a team (0.20): confirm your profile, then a short tour for your team.
@@ -10401,4 +10655,4 @@ function MainRoot() {
 }
 
 // For the unit tests (src/automations.test.jsx) only.
-export const _appTest = { closeStep, houseTurn, makeEngine, scanTimeRules, stampTask, stopT, stopAt, taskIn, taskOut, replay };
+export const _appTest = { closeStep, houseTurn, makeEngine, scanTimeRules, stampTask, stopT, stopAt, taskIn, taskOut, replay, greetingFor, roleGroup, bucketsInProgress };

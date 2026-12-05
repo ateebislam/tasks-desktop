@@ -329,3 +329,45 @@ describe('minimum app version (0.21.0)', () => {
     expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });
+
+describe('R-19: sync again when you switch back to Taskit (0.22.3)', () => {
+  const MIN = 60000, now = 10_000_000;
+  it('checks when the last sync is a minute old or more', () => {
+    expect(cloud.shouldLookAgain({ now, lastCheck: now - MIN, lastSync: now - 5 * MIN })).toBe(true);
+    expect(cloud.shouldLookAgain({ now, lastCheck: 0, lastSync: 0 })).toBe(true);
+  });
+  it('skips when the cloud was checked or synced under a minute ago', () => {
+    expect(cloud.shouldLookAgain({ now, lastCheck: now - 30000, lastSync: now - 10 * MIN })).toBe(false);
+    expect(cloud.shouldLookAgain({ now, lastCheck: now - 10 * MIN, lastSync: now - 59000 })).toBe(false);
+  });
+  it('skips while a check or a sync is already running', () => {
+    expect(cloud.shouldLookAgain({ now, lastCheck: 0, lastSync: 0, busy: true })).toBe(false);
+  });
+  it('checks when the clock went backwards', () => {
+    expect(cloud.shouldLookAgain({ now, lastCheck: now + 5 * MIN })).toBe(true);
+  });
+
+  // A pretend Supabase that counts how often the cloud was read.
+  const fakeClient = reads => {
+    const q = { select: () => q, eq: () => q, order: () => q, gt: () => q, range: () => q, then: (ok, bad) => { if (q.t === 'records') reads.n++; return Promise.resolve({ data: [], error: null }).then(ok, bad); }, maybeSingle: async () => ({ data: null, error: null }), upsert: async () => ({ error: null }) };
+    return { from: t => { q.t = t; return q; }, rpc: async () => ({ data: null, error: null }), channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel() {} };
+  };
+  it('reads the cloud once on focus, then not again within a minute', async () => {
+    const reads = { n: 0 };
+    T.setSt({ version: 1, stores: {}, docsUp: [], v2: [], ready: true, lastSync: Date.now() - 5 * MIN, cursor: '2026-12-01T00:00:00Z' });
+    T.setClient(fakeClient(reads), 'ws1');
+    T.setSignedIn('u1', true);
+    T.setLastCheck(Date.now() - 5 * MIN);
+    expect(cloud.cloudLookAgain()).toBe(true);
+    expect(cloud.cloudLookAgain()).toBe(false); // a second focus straight after is skipped
+    await new Promise(r => setTimeout(r, 20));
+    expect(reads.n).toBe(1);
+    expect(cloud.cloudLookAgain()).toBe(false);
+    T.setSignedIn(null, false);
+    T.setClient(null, null);
+  });
+  it('does nothing when not signed in', () => {
+    T.setSignedIn(null, false);
+    expect(cloud.cloudLookAgain()).toBe(false);
+  });
+});

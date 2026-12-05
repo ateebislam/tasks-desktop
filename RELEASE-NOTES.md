@@ -1,3 +1,10 @@
+A Home that fits your role, an Overview for managers, and sync that catches up when you come back.
+- Home: shows today's date and a one-phrase greeting picked by your job role and the time of day, then one search box to find a task, start a timer or capture something. The second search in the header is gone on Home.
+- Managers' Home: Product Owners and Project Managers see Buckets in progress under the search, with how much is done, a tick for how much of the time is used, and the health (On track, At risk or Late).
+- Overview: Open overview (on Home, or Go to Overview in the command palette) opens a page for managers with a second sidebar (Everything, Buckets, People, Teams). It shows every bucket in progress with why its scope grew, its end and health, and each team's to do, in progress and blocked tasks, with load per person. Pick a bucket, person or team to see just theirs.
+- Sync on focus: whenever a Taskit window gets focus again (clicking back in, waking the PC, reopening from the tray or menu bar, or a popped-out task window), Taskit checks the cloud for changes. It skips the check if it checked or synced under a minute ago, or a sync is already running. This replaces the 0.21.1 check, which only ran after the window had been hidden.
+- Supabase: no SQL changes. Job roles, buckets and tasks already sync; nothing new is stored. No minimum version change needed.
+
 Fix: PDFs in Documents are now really drawn by Taskit, so highlighting text to comment or create a task works.
 - In 0.22.1 the installed app still showed PDFs in the built-in Windows viewer. Taskit's security settings stopped it from reading the PDF the way 0.22.1 tried to, so it quietly fell back to the old viewer. It now reads the file directly. If drawing a PDF ever fails again, the reason is written to the app's log.
 - The What's new page for highlighting is shown again with this version, since the feature only works from here.

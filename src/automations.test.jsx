@@ -96,3 +96,40 @@ describe('Q4: undo steps hold only your own edits', () => {
     expect(h.future).toEqual([]);
   });
 });
+
+// Role-based Home (0.22.3).
+describe('role-based Home', () => {
+  it('groups job roles, with QA on its own', () => {
+    expect(A.roleGroup('product-owner')).toBe('Management');
+    expect(A.roleGroup('Project Manager')).toBe('Management');
+    expect(A.roleGroup('qa')).toBe('QA');
+    expect(A.roleGroup('backend-developer')).toBe('Development');
+    expect(A.roleGroup('')).toBe('');
+  });
+  it('greets in one short phrase for the time of day', () => {
+    const mon9 = new Date(2026, 11, 7, 9), mon23 = new Date(2026, 11, 7, 23);
+    const g = A.greetingFor('Ateeb Khan', 'Management', mon9);
+    expect(g).toContain('Ateeb');
+    expect(g).not.toContain('Khan');
+    expect(g.split('.').length).toBe(1);
+    expect(A.greetingFor('Ateeb', 'Development', mon23)).toBe('Still coding, Ateeb?');
+    expect(A.greetingFor('', 'QA', mon23)).toBe('The bugs can wait');
+  });
+  it('rates buckets in progress', () => {
+    const iso = d => d.toISOString().slice(0, 10);
+    const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
+    const buckets = [
+      { id: 'b1', name: 'Late one', status: 'design', start: day(-20), end: day(-2) },
+      { id: 'b2', name: 'Fine one', status: 'design', start: day(-2), end: day(20) },
+      { id: 'b3', name: 'Not started', status: 'planned', start: day(5), end: day(20) },
+      { id: 'b4', name: 'Finished', status: 'done', start: day(-30), end: day(-10) },
+    ];
+    const t = (id, bucket, status) => ({ id, bucket, status, createdAt: Date.now() - 864e5 * 30 });
+    const tasks = [t('1', 'Late one', 'todo'), t('2', 'Late one', 'done'), t('3', 'Fine one', 'done'), t('4', 'Fine one', 'doing'), t('5', 'Not started', 'todo'), t('6', 'Finished', 'done')];
+    const list = A.bucketsInProgress(buckets, tasks);
+    expect(list.map(x => x.b.name)).toEqual(['Late one', 'Fine one']);
+    expect(list[0].health).toBe('late');
+    expect(list[1].health).toBe('ok');
+    expect(list[1].pct).toBe(50);
+  });
+});
