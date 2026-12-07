@@ -1,6 +1,6 @@
 [package]
 name = "tasks"
-version = "0.22.3"
+version = "0.22.4"
 description = "A simple personal task manager"
 edition = "2021"
 

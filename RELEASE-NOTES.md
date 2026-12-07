@@ -1,3 +1,12 @@
+Spring cleaning: the code is tidied up so the next features can land faster. Nothing looks or works differently.
+- Split: the interface used to be one 10,658-line file (App.jsx). It is now 42 files: each screen in src/features, shared building blocks in src/components, and logic in src/lib and src/hooks. App.jsx keeps the app shell, about 2,100 lines. The code was moved as it was.
+- Clean-up: about 290 lines that nothing used are gone, including the old platforms overview page, three dialogs that could no longer be opened (old keyboard shortcuts popup, old edit platform, old link document to a task), a switched-off Project field in Add documents, and two icons that were never shown.
+- For anyone editing the code: src/README.md explains where everything lives, how a change is saved and synced, and where to change common things. Every file starts with a note on what it holds.
+- Checks: lint now warns about code nothing uses. Before release, 0.22.3 and this version were run side by side through 144 screens and actions at three window sizes, and the pages matched every time.
+- What's new: one short slide.
+- Supabase: no SQL changes and nothing new is stored. Sync code (cloud.js) and the desktop side were not touched. No minimum version change needed.
+- Not yet tested on real Windows or with live cloud sync: please open the app after updating and check that a change on one PC shows up on another.
+
 A Home that fits your role, an Overview for managers, and sync that catches up when you come back.
 - Home: shows today's date and a one-phrase greeting picked by your job role and the time of day, then one search box to find a task, start a timer or capture something. The second search in the header is gone on Home.
 - Managers' Home: Product Owners and Project Managers see Buckets in progress under the search, with how much is done, a tick for how much of the time is used, and the health (On track, At risk or Late).

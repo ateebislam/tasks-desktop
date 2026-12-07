@@ -15,7 +15,7 @@ the app only goes online to check GitHub for new versions of itself.
 
 | Part | What it is |
 | --- | --- |
-| `src/App.jsx` | The whole interface (React, styled after shadcn/ui with Tailwind CSS) |
+| `src/` | The interface (React, styled after shadcn/ui with Tailwind CSS). `src/README.md` explains how it is organised |
 | `src-tauri/src/lib.rs` | The desktop side: saving data, documents, backups, Google sign-in |
 | `src-tauri/tauri.conf.json` | App name, window size, installer settings |
 | `.github/workflows/build-windows.yml` | Builds the app on GitHub and publishes it as a release the app updates from |

@@ -1,5 +1,5 @@
 // Linting (0.20.3). Kept to the checks that catch real bugs: names that don't exist, hooks called
-// conditionally, unreachable code. Style is left alone.
+// conditionally, unreachable code, and (0.22.4) code nothing uses. Style is left alone.
 import js from '@eslint/js';
 import globals from 'globals';
 import react from 'eslint-plugin-react';
@@ -23,7 +23,8 @@ export default [
       'react/jsx-uses-react': 'error',
       'react/jsx-no-undef': 'error',
       'react-hooks/rules-of-hooks': 'error',
-      'no-unused-vars': 'off',
+      // Code nothing uses shows as a warning (0.22.4), so leftovers are noticed and removed.
+      'no-unused-vars': ['warn', { args: 'after-used', ignoreRestSiblings: true, caughtErrors: 'none' }],
       'no-empty': 'off',
       'no-useless-escape': 'off',
       'no-cond-assign': 'off',
